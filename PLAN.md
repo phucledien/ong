@@ -2,13 +2,13 @@
 
 Milestones follow the original handover specification (§19). Check a box only when the code exists and a test or a recorded run demonstrates it. Evidence for checked items is in [docs/test-report.md](docs/test-report.md).
 
-## M0: Repository foundation (done locally; CI pending its first run)
+## M0: Repository foundation ✅
 
 - [x] Go module (`github.com/phucledien/ong`, Go 1.27.4), typed config (defaults → YAML → env → flags), Makefile, Compose, docs, `GET /healthz`.
 - [x] Domain agent types, `Decide`/`Apply`, typed errors, time and IDs passed in explicitly (`internal/domain`).
 - [x] Scripted model fixtures and deterministic unit tests.
 - [x] Docker Compose PostgreSQL 18.7, pinned by digest. Credentials come from a git-ignored `.env`.
-- [ ] CI workflow running the same gates against a PostgreSQL service (`.github/workflows/ci.yml`): written, not yet run on GitHub.
+- [x] CI runs the same gates against a PostgreSQL service (`.github/workflows/ci.yml`). The first run passed: https://github.com/phucledien/ong/actions/runs/47828890308
 
 Done when: `go build ./...`, `go test ./...` and `go vet ./...` pass, the health endpoint responds, and module boundaries are documented and enforced (`internal/archtest`).
 

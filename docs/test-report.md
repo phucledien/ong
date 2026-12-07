@@ -56,4 +56,6 @@ The dispatcher's late-receipt and `cancelled_before_dispatch` paths (unreachable
 
 ## CI
 
-`.github/workflows/ci.yml` runs fmt-check, vet, `go mod verify`, unit (race), integration, e2e and build against a pinned PostgreSQL service. The status of the first CI run is recorded below once it has run.
+`.github/workflows/ci.yml` runs fmt-check, vet, `go mod verify`, unit tests (race), integration, e2e and build on `ubuntu-latest` against the pinned PostgreSQL 18.7 service.
+
+- First run, commit `3d0a2ad`: [run 47828890308](https://github.com/phucledien/ong/actions/runs/47828890308) **passed** in 1m18s. The log shows all 12 DB-backed tests passing; none skipped, since `ONG_REQUIRE_DB=1` turns a missing database into a failure.
