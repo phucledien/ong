@@ -1,0 +1,23 @@
+# Local PostgreSQL for development and integration tests.
+# Image pinned by tag and digest (PostgreSQL 18.7, pulled 2026-12-07).
+# Credentials come from .env (copy .env.example); none are committed.
+services:
+  postgres:
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    environment:
+      POSTGRES_USER: ong
+      POSTGRES_PASSWORD: ${ONG_PG_PASSWORD:?set ONG_PG_PASSWORD in .env}
+      POSTGRES_DB: ong
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - ong-pgdata:/var/lib/postgresql
+      - ./scripts/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ong -d ong"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  ong-pgdata:

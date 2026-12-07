@@ -1,0 +1,7 @@
+{
+  "name": "slow-model",
+  "description": "The first model call takes 5 seconds. Used to interrupt an in-flight call during shutdown.",
+  "turns": [
+    {"output": {"action": "fail", "reason": "should never be recorded"}, "delay_ms": 5000, "usage": {"input_tokens": 1, "output_tokens": 1}}
+  ]
+}

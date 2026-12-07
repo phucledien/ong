@@ -1,0 +1,218 @@
+openapi: 3.1.0
+info:
+  title: ong API
+  version: 0.1.0
+  description: |
+    Milestone M1 surface. JSON is snake_case, IDs are opaque strings and
+    timestamps are RFC 3339. There is no authentication yet: the server binds
+    loopback only and every request acts as the configured owner. Errors use
+    {"error": {"code", "message", "request_id"}}.
+  license:
+    name: Apache-2.0
+servers:
+  - url: http://127.0.0.1:8080
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      responses:
+        "200": {description: Process is up, content: {application/json: {schema: {$ref: "#/components/schemas/Status"}}}}
+  /readyz:
+    get:
+      summary: Readiness (database reachable, schema at latest migration)
+      responses:
+        "200": {description: Ready, content: {application/json: {schema: {$ref: "#/components/schemas/Status"}}}}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/swarms:
+    post:
+      summary: Create a swarm
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: {type: string, maxLength: 200}
+          description: Same key and body returns the original swarm (200, Idempotent-Replayed true). Same key with a different body returns 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateSwarm"}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Swarm"}}}}
+        "200": {description: Idempotent replay, content: {application/json: {schema: {$ref: "#/components/schemas/Swarm"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+    get:
+      summary: List swarms, newest first
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: after, in: query, schema: {type: string}, description: next_cursor from the previous page}
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [swarms, next_cursor]
+                properties:
+                  swarms: {type: array, items: {$ref: "#/components/schemas/Swarm"}}
+                  next_cursor: {type: [string, "null"]}
+  /v1/swarms/{id}:
+    get:
+      summary: Swarm projection, with the accepted result or failure
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200": {description: Swarm, content: {application/json: {schema: {$ref: "#/components/schemas/Swarm"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/swarms/{id}/agents:
+    get:
+      summary: Agent projections of a swarm
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200":
+          description: Agents
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agents: {type: array, items: {$ref: "#/components/schemas/Agent"}}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/swarms/{id}/events:
+    get:
+      summary: Server-sent event stream of committed swarm events
+      description: |
+        Resumes after the Last-Event-ID header or the after query parameter.
+        Each event has id (cursor), event (type) and data (JSON). The server
+        polls committed rows; heartbeat comments are sent periodically.
+      parameters:
+        - {$ref: "#/components/parameters/ID"}
+        - {name: after, in: query, schema: {type: integer, minimum: 0}}
+        - {name: Last-Event-ID, in: header, schema: {type: string}}
+      responses:
+        "200": {description: Stream, content: {text/event-stream: {schema: {type: string}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/agents/{id}/events:
+    get:
+      summary: Page of an agent's journal
+      parameters:
+        - {$ref: "#/components/parameters/ID"}
+        - {name: after, in: query, schema: {type: integer, minimum: 0, default: 0}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events: {type: array, items: {$ref: "#/components/schemas/Event"}}
+                  next_after: {type: [integer, "null"]}
+        "404": {$ref: "#/components/responses/Error"}
+components:
+  parameters:
+    ID: {name: id, in: path, required: true, schema: {type: string}}
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id]
+                properties:
+                  code: {type: string, enum: [invalid_request, not_found, idempotency_conflict, unsupported_media_type, not_ready, internal]}
+                  message: {type: string}
+                  request_id: {type: string}
+  schemas:
+    Status:
+      type: object
+      properties: {status: {type: string}}
+    CreateSwarm:
+      type: object
+      additionalProperties: false
+      required: [goal, template]
+      properties:
+        goal: {type: string, minLength: 1, maxLength: 4000}
+        template: {type: string, enum: [scripted-single]}
+        policy:
+          type: object
+          additionalProperties: false
+          description: Omitted fields use server defaults. In M1 only steps are enforced; max_cost_microusd is stored but not enforced (M3).
+          properties:
+            max_agents: {type: integer, minimum: 1}
+            max_depth: {type: integer, minimum: 1}
+            max_steps_per_agent: {type: integer, minimum: 1}
+            max_total_steps: {type: integer, minimum: 1}
+            max_cost_microusd: {type: integer, minimum: 1}
+        inputs:
+          type: object
+          additionalProperties: false
+          properties:
+            fixture: {type: string, enum: [scripted-single, ungranted-tool, unproduced-artifact, provider-error, slow-model]}
+    Swarm:
+      type: object
+      required: [id, goal, template, status, version, policy, inputs, root_agent_id, event_cursor, created_at, updated_at]
+      properties:
+        id: {type: string}
+        goal: {type: string}
+        template: {type: string}
+        status: {type: string, enum: [running, completed, failed]}
+        version: {type: integer}
+        policy: {type: object}
+        inputs: {type: object}
+        root_agent_id: {type: string}
+        event_cursor: {type: integer}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        result:
+          type: object
+          properties:
+            agent_id: {type: string}
+            summary: {type: string}
+            artifact:
+              type: object
+              properties:
+                id: {type: string}
+                sha256: {type: string}
+                size_bytes: {type: integer}
+                media_type: {type: string}
+                created_at: {type: string, format: date-time}
+        failure:
+          type: object
+          properties:
+            agent_id: {type: string}
+            code: {type: string}
+            message: {type: string}
+    Agent:
+      type: object
+      description: Agent projection (internal/domain/agent.State).
+      properties:
+        id: {type: string}
+        swarm_id: {type: string}
+        role: {type: string}
+        status: {type: string, enum: [created, ready, running, waiting_model, waiting_tool, waiting_children, waiting_timer, waiting_approval, paused, completed, failed, cancelled]}
+        version: {type: integer}
+        steps: {type: integer}
+        grants: {type: array, items: {type: string}}
+        result_ref: {type: string}
+        failure_code: {type: string}
+    Event:
+      type: object
+      required: [event_id, agent_id, seq, type, schema_version, payload, occurred_at]
+      properties:
+        event_id: {type: string}
+        agent_id: {type: string}
+        seq: {type: integer}
+        type: {type: string}
+        schema_version: {type: integer}
+        payload: {type: object}
+        command_id: {type: string}
+        causation_id: {type: string}
+        occurred_at: {type: string, format: date-time}

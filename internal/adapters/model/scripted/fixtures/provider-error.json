@@ -1,0 +1,7 @@
+{
+  "name": "provider-error",
+  "description": "The provider rejects the request as invalid. The model effect definitely failed, so the agent fails with model_failed.",
+  "turns": [
+    {"error": "invalid_request"}
+  ]
+}

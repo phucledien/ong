@@ -1,0 +1,33 @@
+# Example config for ong-server (pass with --config or ONG_CONFIG).
+# Precedence: defaults < this file < ONG_* environment < flags.
+# Unknown keys are rejected. Put secrets in the environment, not here.
+http:
+  addr: 127.0.0.1:8080        # loopback only until API authentication lands (M2)
+database:
+  max_conns: 16               # url comes from ONG_DATABASE_URL
+artifacts:
+  dir: ./data/artifacts
+owner_id: local
+log:
+  level: info                 # debug | info | warn | error
+  format: text                # text | json
+runtime:
+  worker_enabled: true
+  agent_step_concurrency: 16
+  model_concurrency: 4
+  tool_concurrency: 4
+  claim_batch_size: 8
+  poll_interval: 250ms
+  lease_duration: 30s
+  effect_timeout: 20s         # must be >= 5s shorter than lease_duration (no heartbeat until M2)
+  shutdown_grace: 15s
+  max_tool_output_bytes: 262144
+sse:
+  poll_interval: 250ms
+  heartbeat: 15s
+swarm_defaults:
+  max_agents: 16
+  max_depth: 3
+  max_steps_per_agent: 20
+  max_total_steps: 200
+  max_cost_microusd: 2000000  # stored, not yet enforced (budgets arrive in M3)

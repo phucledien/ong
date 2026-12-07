@@ -1,0 +1,7 @@
+{
+  "name": "unproduced-artifact",
+  "description": "The model claims success with an artifact it never produced. The output contract must reject it.",
+  "turns": [
+    {"output": {"action": "final", "output": {"summary": "Trust me, it is done.", "artifact_id": "ar_made_up"}}, "usage": {"input_tokens": 50, "output_tokens": 10}}
+  ]
+}

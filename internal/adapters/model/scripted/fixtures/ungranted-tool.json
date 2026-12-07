@@ -1,0 +1,7 @@
+{
+  "name": "ungranted-tool",
+  "description": "The model proposes a tool the agent was never granted. The runtime must fail the agent with policy_denied.",
+  "turns": [
+    {"output": {"action": "tool_call", "tool": "artifact.delete", "arguments": {"artifact_id": "x"}}, "usage": {"input_tokens": 50, "output_tokens": 10}}
+  ]
+}

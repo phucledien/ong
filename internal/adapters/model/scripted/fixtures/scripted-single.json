@@ -1,0 +1,14 @@
+{
+  "name": "scripted-single",
+  "description": "One agent asks text.transform to upper-case the swarm goal, then completes with the resulting artifact.",
+  "turns": [
+    {
+      "output": {"action": "tool_call", "tool": "text.transform", "arguments": {"op": "uppercase", "text": "$goal"}},
+      "usage": {"input_tokens": 120, "output_tokens": 24}
+    },
+    {
+      "output": {"action": "final", "output": {"summary": "Upper-cased the goal with text.transform.", "artifact_id": "$last_artifact"}},
+      "usage": {"input_tokens": 180, "output_tokens": 20}
+    }
+  ]
+}
