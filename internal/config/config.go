@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -73,6 +74,9 @@ type Config struct {
 		PollInterval Duration `yaml:"poll_interval"`
 		Heartbeat    Duration `yaml:"heartbeat"`
 	} `yaml:"sse"`
+	// APITokens holds owner:sha256hex entries. It is read from ONG_API_TOKENS
+	// only, never from a file, and never logged.
+	APITokens     string `yaml:"-"`
 	SwarmDefaults struct {
 		MaxAgents        int   `yaml:"max_agents"`
 		MaxDepth         int   `yaml:"max_depth"`
@@ -142,6 +146,12 @@ func Load(path string, getenv func(string) (string, bool)) (Config, error) {
 			*dst = v
 		}
 	}
+	if v, ok := getenv("ONG_API_TOKENS"); ok {
+		c.APITokens = v
+		if strings.TrimSpace(v) == "" {
+			return c, fmt.Errorf("ONG_API_TOKENS is set but empty; unset it to run without authentication")
+		}
+	}
 	if v, ok := getenv("ONG_WORKER_ENABLED"); ok {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -163,7 +173,7 @@ func (c Config) Validate() error {
 	if err != nil {
 		bad("http.addr: %v", err)
 	} else if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		bad("http.addr %q is not a loopback address: the API has no authentication until M2", c.HTTP.Addr)
+		bad("http.addr %q is not a loopback address: without TLS and rate limiting the API must stay on loopback, with or without tokens", c.HTTP.Addr)
 	}
 	if c.OwnerID == "" || c.Artifacts.Dir == "" {
 		bad("owner_id and artifacts.dir are required")

@@ -34,6 +34,7 @@ type env struct {
 	artifacts *artifactfs.Store
 	artDir    string
 	create    *commands.CreateSwarm
+	control   *commands.Control
 	worker    *runtime.Worker
 }
 
@@ -64,7 +65,8 @@ func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	return &env{
 		t: t, pool: pool, store: store, artifacts: arts, artDir: dir,
-		create: &commands.CreateSwarm{Store: store, Clock: clock, IDs: gen, Templates: host.Templates(), Fixtures: provider, Defaults: policy.DefaultSwarmLimits()},
+		create:  &commands.CreateSwarm{Store: store, Clock: clock, IDs: gen, Templates: host.Templates(), Fixtures: provider, Defaults: policy.DefaultSwarmLimits()},
+		control: &commands.Control{Store: store, Clock: clock, IDs: gen, Journal: &journal.Committer{IDs: gen}},
 		worker: &runtime.Worker{Store: store, Clock: clock, IDs: gen, Model: provider, Tools: reg, Artifacts: arts, Log: log,
 			Cfg: runtime.Config{WorkerID: "test-worker", StepConcurrency: 4, ModelConcurrency: 2, ToolConcurrency: 2, ClaimBatchSize: 4,
 				PollInterval: 10 * time.Millisecond, LeaseDuration: 30 * time.Second, EffectTimeout: 5 * time.Second,

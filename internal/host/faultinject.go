@@ -40,15 +40,16 @@ func init() {
 		templates: map[string]commands.Template{
 			"fault-remote-append": {
 				Name: "fault-remote-append", Role: "worker", Provider: scripted.ProviderID, Model: "scripted-v1",
-				DefaultFixture: "fault-remote-append", Grants: []string{"test.remote_append"},
+				DefaultFixture: "fault-remote-append", Grants: []string{"test.remote_append", "text.transform"},
 			},
 		},
 		fixtures: []scripted.Fixture{{
 			Name:        "fault-remote-append",
-			Description: "Appends the goal to the fault-injection remote, then completes with the remote's acknowledgement.",
+			Description: "Appends the goal to the fault-injection remote, upper-cases the goal, then completes with that artifact.",
 			Turns: []scripted.Turn{
 				{Output: json.RawMessage(`{"action":"tool_call","tool":"test.remote_append","arguments":{"text":"$goal"}}`)},
-				{Output: json.RawMessage(`{"action":"final","output":{"summary":"Appended to the remote.","artifact_id":"$last_artifact"}}`)},
+				{Output: json.RawMessage(`{"action":"tool_call","tool":"text.transform","arguments":{"op":"uppercase","text":"$goal"}}`)},
+				{Output: json.RawMessage(`{"action":"final","output":{"summary":"Appended to the remote and transformed the goal.","artifact_id":"$last_artifact"}}`)},
 			},
 		}},
 	}

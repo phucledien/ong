@@ -162,7 +162,7 @@ func (k *killRig) waitFor(s *server, want, sql string, args ...any) {
 }
 
 const (
-	toolEffectStatus = `SELECT coalesce(max(status), 'none') FROM effect_intents WHERE swarm_id = $1 AND kind = 'tool.invoke'`
+	toolEffectStatus = `SELECT coalesce(max(status), 'none') FROM effect_intents WHERE swarm_id = $1 AND kind = 'tool.invoke' AND request->>'tool' = 'test.remote_append'`
 	swarmStatus      = `SELECT status FROM swarms WHERE id = $1`
 	maxAttempts      = `SELECT coalesce(max(n), 0) FROM (SELECT count(*) AS n FROM effect_attempts a JOIN effect_intents e ON e.id = a.effect_id WHERE e.swarm_id = $1 GROUP BY a.effect_id) c`
 )

@@ -68,3 +68,20 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestAPITokensFromEnvironmentOnly(t *testing.T) {
+	if _, err := Load("", env(map[string]string{"ONG_API_TOKENS": "  "})); err == nil {
+		t.Fatal("empty ONG_API_TOKENS accepted")
+	}
+	c, err := Load("", env(map[string]string{"ONG_API_TOKENS": "local:abc"}))
+	if err != nil || c.APITokens != "local:abc" {
+		t.Fatalf("%q %v", c.APITokens, err)
+	}
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("apitokens: local:abc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p, env(nil)); err == nil {
+		t.Fatal("tokens accepted from a config file")
+	}
+}

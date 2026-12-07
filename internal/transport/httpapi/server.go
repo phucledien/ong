@@ -34,10 +34,17 @@ type Creator interface {
 	Execute(ctx context.Context, owner, idempotencyKey string, req commands.CreateSwarmRequest) (commands.Result, error)
 }
 
+// Controller cancels swarms and resumes paused agents.
+type Controller interface {
+	CancelSwarm(ctx context.Context, owner, swarmID, reason string) (ports.SwarmRecord, error)
+	ResumeAgent(ctx context.Context, owner, agentID string, req commands.ResumeRequest) (agent.State, error)
+}
+
 // Server is the HTTP API.
 type Server struct {
 	Queries      Queries
 	Create       Creator
+	Control      Controller
 	IDs          ports.IDGenerator
 	Log          *slog.Logger
 	SSEPoll      time.Duration
@@ -45,9 +52,14 @@ type Server struct {
 	// Done, when closed, ends open event streams so shutdown is not held
 	// up by long-lived SSE connections.
 	Done <-chan struct{}
-	// Owner scopes every request. M1 is single-user on loopback; M2 adds
-	// bearer authentication that resolves the owner per request.
+	// Auth, when set, requires a bearer token on /v1/ and takes the owner
+	// from it. When nil (no ONG_API_TOKENS), every request acts as Owner.
+	Auth  *Authenticator
 	Owner string
+	// Artifacts serves artifact downloads.
+	Artifacts ports.ArtifactStore
+	// MaxArtifactBytes bounds a download, which is verified in memory.
+	MaxArtifactBytes int64
 }
 
 // MaxBodyBytes bounds request bodies.
@@ -63,8 +75,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/swarms/{id}", s.getSwarm)
 	mux.HandleFunc("GET /v1/swarms/{id}/agents", s.listAgents)
 	mux.HandleFunc("GET /v1/swarms/{id}/events", s.streamEvents)
+	mux.HandleFunc("POST /v1/swarms/{id}/cancel", s.cancelSwarm)
 	mux.HandleFunc("GET /v1/agents/{id}/events", s.agentEvents)
-	return s.middleware(mux)
+	mux.HandleFunc("POST /v1/agents/{id}/resume", s.resumeAgent)
+	mux.HandleFunc("GET /v1/artifacts/{id}", s.downloadArtifact)
+	return s.middleware(s.authenticate(mux))
 }
 
 type ctxKey struct{}
@@ -112,6 +127,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, commands.ErrInvalidInput):
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, commands.ErrInvalidState):
+		writeError(w, r, http.StatusConflict, "invalid_state", err.Error())
 	case errors.Is(err, ports.ErrIdempotencyConflict):
 		writeError(w, r, http.StatusConflict, "idempotency_conflict", "Idempotency-Key was used with a different request")
 	default:
@@ -135,19 +152,28 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (s *Server) createSwarm(w http.ResponseWriter, r *http.Request) {
+// decodeBody reads a strict JSON body. It writes the error response and
+// returns false on failure.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	if ct := r.Header.Get("Content-Type"); ct != "application/json" && ct != "application/json; charset=utf-8" {
 		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
-		return
+		return false
 	}
-	var req commands.CreateSwarmRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(v); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func (s *Server) createSwarm(w http.ResponseWriter, r *http.Request) {
+	var req commands.CreateSwarmRequest
+	if !decodeBody(w, r, &req) {
 		return
 	}
-	res, err := s.Create.Execute(r.Context(), s.Owner, r.Header.Get("Idempotency-Key"), req)
+	res, err := s.Create.Execute(r.Context(), s.owner(r), r.Header.Get("Idempotency-Key"), req)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -179,7 +205,7 @@ func (s *Server) listSwarms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "limit must be between 1 and 100")
 		return
 	}
-	list, err := s.Queries.ListSwarms(r.Context(), s.Owner, r.URL.Query().Get("after"), int(limit))
+	list, err := s.Queries.ListSwarms(r.Context(), s.owner(r), r.URL.Query().Get("after"), int(limit))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -197,20 +223,20 @@ func (s *Server) listSwarms(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getSwarm(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sw, err := s.Queries.GetSwarm(ctx, s.Owner, r.PathValue("id"))
+	sw, err := s.Queries.GetSwarm(ctx, s.owner(r), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	dto := swarmDTO(sw)
-	root, err := s.Queries.OwnedAgent(ctx, s.Owner, sw.RootAgentID)
+	root, err := s.Queries.OwnedAgent(ctx, s.owner(r), sw.RootAgentID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	switch root.Status {
 	case agent.StatusCompleted:
-		a, err := s.Queries.Artifact(ctx, s.Owner, *root.ResultRef)
+		a, err := s.Queries.Artifact(ctx, s.owner(r), *root.ResultRef)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -232,11 +258,11 @@ func deref(p *string) string {
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.Queries.GetSwarm(r.Context(), s.Owner, id); err != nil {
+	if _, err := s.Queries.GetSwarm(r.Context(), s.owner(r), id); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	agents, err := s.Queries.ListAgents(r.Context(), s.Owner, id)
+	agents, err := s.Queries.ListAgents(r.Context(), s.owner(r), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -255,7 +281,7 @@ func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "limit must be between 1 and 500")
 		return
 	}
-	evs, err := s.Queries.AgentEvents(r.Context(), s.Owner, r.PathValue("id"), after, int(limit))
+	evs, err := s.Queries.AgentEvents(r.Context(), s.owner(r), r.PathValue("id"), after, int(limit))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -270,4 +296,36 @@ func (s *Server) agentEvents(w http.ResponseWriter, r *http.Request) {
 		next = &evs[len(evs)-1].Seq
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": out, "next_after": next})
+}
+
+// cancelSwarm cancels a swarm. It is idempotent by state: cancelling a
+// cancelled swarm returns it again with 200.
+func (s *Server) cancelSwarm(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	sw, err := s.Control.CancelSwarm(r.Context(), s.owner(r), r.PathValue("id"), req.Reason)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, swarmDTO(sw))
+}
+
+// resumeAgent reconciles the unknown effect that paused an agent and resumes
+// it. A repeated call finds the effect already reconciled and gets 409.
+func (s *Server) resumeAgent(w http.ResponseWriter, r *http.Request) {
+	var req commands.ResumeRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	st, err := s.Control.ResumeAgent(r.Context(), s.owner(r), r.PathValue("id"), req)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agent": st})
 }

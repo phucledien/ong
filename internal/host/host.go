@@ -132,8 +132,16 @@ func build(ctx context.Context, cfg config.Config, log *slog.Logger, pool *pgxpo
 			RetryBaseDelay: r.RetryBaseDelay.D(), RetryMaxDelay: r.RetryMaxDelay.D(),
 		},
 	}
+	var auth *httpapi.Authenticator
+	if cfg.APITokens != "" {
+		if auth, err = httpapi.ParseTokens(cfg.APITokens); err != nil {
+			return nil, err // never fall back to open mode
+		}
+	}
 	api := &httpapi.Server{
-		Queries: store, IDs: gen, Log: log.With("component", "http"), Owner: cfg.OwnerID,
+		Queries: store, IDs: gen, Log: log.With("component", "http"), Owner: cfg.OwnerID, Auth: auth,
+		Artifacts: artifacts, MaxArtifactBytes: 64 << 20,
+		Control: &commands.Control{Store: store, Clock: clock, IDs: gen, Journal: committer},
 		SSEPoll: cfg.SSE.PollInterval.D(), SSEHeartbeat: cfg.SSE.Heartbeat.D(),
 		Create: &commands.CreateSwarm{Store: store, Clock: clock, IDs: gen, Templates: templates, Fixtures: provider, Defaults: cfg.Limits(), Journal: committer},
 	}

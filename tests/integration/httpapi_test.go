@@ -18,8 +18,11 @@ import (
 	"github.com/phucledien/ong/internal/transport/httpapi"
 )
 
-func (e *env) api(owner string) *httptest.Server {
-	srv := &httpapi.Server{Queries: e.store, Create: e.create, IDs: ids.Generator{}, Owner: owner,
+func (e *env) api(owner string) *httptest.Server { return e.apiWith(owner, nil) }
+
+func (e *env) apiWith(owner string, auth *httpapi.Authenticator) *httptest.Server {
+	srv := &httpapi.Server{Queries: e.store, Create: e.create, Control: e.control, IDs: ids.Generator{}, Owner: owner,
+		Auth: auth, Artifacts: e.artifacts, MaxArtifactBytes: 1 << 20,
 		Log:     slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		SSEPoll: 20 * time.Millisecond, SSEHeartbeat: time.Second}
 	ts := httptest.NewServer(srv.Handler())
