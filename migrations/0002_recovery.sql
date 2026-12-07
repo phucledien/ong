@@ -30,3 +30,15 @@ CREATE TABLE agent_snapshots (
   created_at     timestamptz NOT NULL,
   PRIMARY KEY (agent_id, seq)
 );
+
+-- Agents left running by an M1 process that died mid-activation: record the
+-- activation lease from their last agent.activated event, so the reclaimed
+-- step item (same id, higher fence) can take the activation over.
+UPDATE agents a
+SET state = a.state || jsonb_build_object(
+      'activation_work_item', e.payload->>'work_item_id',
+      'activation_fence', (e.payload->>'fence')::bigint)
+FROM (SELECT DISTINCT ON (agent_id) agent_id, payload
+      FROM agent_events WHERE event_type = 'agent.activated'
+      ORDER BY agent_id, seq DESC) e
+WHERE e.agent_id = a.id AND a.status = 'running';

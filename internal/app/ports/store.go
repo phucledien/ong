@@ -228,8 +228,9 @@ type Tx interface {
 
 	// SwarmAgents locks and returns a swarm's agents in ID order.
 	SwarmAgents(ctx context.Context, swarmID string) ([]agent.State, error)
-	// CancelAgentWork cancels an agent's undispatched effects and closes its
-	// queued (not leased) work items.
+	// CancelAgentWork cancels an agent's pending effects and closes their
+	// queued items and its queued steps. Items of effects that may already
+	// have been dispatched are left for the next claimer.
 	CancelAgentWork(ctx context.Context, agentID string, now time.Time) error
 	// SaveSnapshot stores the projection at its current version.
 	SaveSnapshot(ctx context.Context, s agent.State, now time.Time) error

@@ -494,8 +494,12 @@ func (t *txn) CancelAgentWork(ctx context.Context, agentID string, now time.Time
 		WHERE agent_id = $1 AND status = 'pending'`, agentID, now); err != nil {
 		return err
 	}
+	// Close queued steps and the items of effects just cancelled. An item
+	// whose effect is dispatch_started stays: the next claimer records its
+	// uncertainty (ADR 0006).
 	_, err := t.q.Exec(ctx, `UPDATE work_items SET state = 'done', completed_at = clock_timestamp(), updated_at = clock_timestamp()
-		WHERE agent_id = $1 AND state = 'ready'`, agentID)
+		WHERE agent_id = $1 AND state = 'ready' AND (kind = 'agent.step' OR effect_id IN
+		      (SELECT id FROM effect_intents WHERE agent_id = $1 AND status = 'cancelled_before_dispatch'))`, agentID)
 	return err
 }
 

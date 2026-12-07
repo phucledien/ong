@@ -128,19 +128,20 @@ func (c *Control) ResumeAgent(ctx context.Context, owner, agentID string, req Re
 		if eff.AgentID != agentID {
 			return fmt.Errorf("effect %s: %w", req.EffectID, ports.ErrNotFound)
 		}
+		if eff.Kind != effect.KindTool {
+			return fmt.Errorf("%w: only tool effects pause an agent; %s is %s", ErrInvalidState, eff.ID, eff.Kind)
+		}
 		if st.Status != agent.StatusPaused || eff.Status != effect.StatusUnknown {
 			return fmt.Errorf("%w: agent is %s and effect is %s", ErrInvalidState, st.Status, eff.Status)
 		}
 		now := c.Clock.Now()
 		result := req.Result
-		if eff.Kind == effect.KindTool && req.Outcome == effect.OutcomeSucceeded {
-			if len(result) == 0 {
-				result = json.RawMessage(`null`)
-			}
-			// Same shape as a dispatched tool receipt. Reconciliation cannot
-			// produce artifacts.
-			result, _ = json.Marshal(map[string]any{"output": result, "artifacts": []any{}, "reconciled": true, "note": req.Note})
+		if len(result) == 0 {
+			result = json.RawMessage(`null`)
 		}
+		// Same shape as a dispatched tool receipt, plus the operator's note.
+		// Reconciliation cannot produce artifacts.
+		result, _ = json.Marshal(map[string]any{"output": result, "artifacts": []any{}, "reconciled": true, "note": req.Note})
 		rc := ports.Receipt{ID: c.IDs.NewID("rc"), EffectID: eff.ID, Source: ports.SourceReconciliation, ActorID: owner,
 			Outcome: req.Outcome, Result: result, CreatedAt: now}
 		if req.Outcome == effect.OutcomeDefinitelyFailed {

@@ -23,7 +23,14 @@ One transaction appends a receipt with `source = reconciliation`,
 `unknown`, and emits `agent.resumed`, which feeds the receipt to the next
 activation like any other. The original `unknown` receipt stays, so the
 journal shows both what the runtime saw and what the operator decided.
-Reconciliation cannot attach artifacts.
+Reconciliation cannot attach artifacts. The operator's note is kept in the
+receipt result for both outcomes.
+
+**Operator pause: deviation.** The specification lists pause, resume and
+cancel. Only cancel is an operator command. An agent pauses only when a tool
+effect's outcome is unknown, and resume is the reconciliation of that effect.
+A "pause now" command (and resume without an effect) is not implemented.
+Only tool effects can pause an agent; resume refuses a model effect.
 
 **Idempotency-Key on cancel and resume: deviation.** The specification asks
 mutating endpoints to take `Idempotency-Key`. These two are idempotent by

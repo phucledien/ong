@@ -7,9 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/phucledien/ong/internal/adapters/postgres"
+	"github.com/phucledien/ong/internal/app/ports"
 	"github.com/phucledien/ong/internal/domain/agent"
+	"github.com/phucledien/ong/internal/ids"
 	"github.com/phucledien/ong/internal/testutil/pgtest"
 )
 
@@ -35,6 +40,7 @@ func TestUpgradeFromV1Data(t *testing.T) {
 	if v, err := postgres.SchemaVersion(ctx, pool); err != nil || v != 1 {
 		t.Fatalf("fixture schema version %d (%v)", v, err)
 	}
+	strandM1Activation(t, pool)
 	applied, err := postgres.Migrate(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +92,7 @@ func TestUpgradeFromV1Data(t *testing.T) {
 	before := check()
 	var queued string
 	for id, st := range before {
-		if st == agent.StatusReady {
+		if st == agent.StatusRunning { // stranded by strandM1Activation
 			queued = id
 		}
 	}
@@ -109,5 +115,47 @@ func TestUpgradeFromV1Data(t *testing.T) {
 	slices.Sort(statuses)
 	if strings.Join(statuses, ",") != "completed,completed,failed,failed,failed" {
 		t.Fatalf("statuses after upgrade run: %v", statuses)
+	}
+}
+
+// strandM1Activation reproduces, on the schema-1 data, what an M1 process
+// leaves behind when it dies right after committing agent.activated: the
+// queued agent is running, its step item is leased to a dead owner with an
+// expired lease, and its projection has no activation lease fields (M1 had
+// none). Migration 0002 must backfill them so the step can be taken over.
+func strandM1Activation(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	store := postgres.New(pool)
+	var agentID, swarmID, itemID string
+	var fence int64
+	if err := pool.QueryRow(ctx, `UPDATE work_items SET state = 'leased', lease_owner = 'dead-m1-worker', fence = fence + 1,
+		attempts = attempts + 1, lease_until = clock_timestamp() - interval '1 second'
+		WHERE kind = 'agent.step' AND state = 'ready' RETURNING agent_id, swarm_id, id, fence`).Scan(&agentID, &swarmID, &itemID, &fence); err != nil {
+		t.Fatalf("no queued step in the fixture: %v", err)
+	}
+	err := store.WithTx(ctx, func(ctx context.Context, tx ports.Tx) error {
+		st, err := tx.LockAgent(ctx, agentID)
+		if err != nil {
+			return err
+		}
+		d, err := agent.Decide(st, agent.Activate{WorkItemID: itemID, Fence: fence}, agent.Env{Now: time.Now().UTC().Truncate(time.Microsecond), IDs: ids.Generator{}, CommandID: itemID})
+		if err != nil {
+			return err
+		}
+		next, err := agent.Evolve(st, d.Events)
+		if err != nil {
+			return err
+		}
+		if err := tx.UpdateAgent(ctx, next, st.Version); err != nil {
+			return err
+		}
+		return tx.AppendAgentEvents(ctx, swarmID, []ports.JournalEntry{{Event: d.Events[0], StatusAfter: next.Status}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agents SET state = state - 'activation_work_item' - 'activation_fence' WHERE id = $1`, agentID); err != nil {
+		t.Fatal(err)
 	}
 }

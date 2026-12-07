@@ -66,7 +66,7 @@ Other M2 tests: `TestConcurrentClaim` (8 consumers × 20 claims on 40 items: eac
 
 ## Not tested yet
 
-Operator pause (not implemented), artifact GC and the backup and restore drill (M2-8), streams with several concurrent writers to one swarm (needs M3's multiple agents), a separate worker binary, and `queryable_write` reconciliation (no tool uses that class). Nothing in this report should be read as evidence for them.
+Operator pause (not implemented), step dead-lettering (not implemented), provider `Retry-After` (not honoured), artifact GC and the backup and restore drill (M2-8), streams with several concurrent writers to one swarm (needs M3's multiple agents), a separate worker binary, and `queryable_write` reconciliation (no tool uses that class). Nothing in this report should be read as evidence for them.
 
 ## CI
 

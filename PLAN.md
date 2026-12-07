@@ -26,17 +26,18 @@ Done when (all demonstrated): a scripted agent is created; the model requests a 
 
 The M1 limits (no reaper or heartbeat, no retries, refusing `dispatch_started` effects, no authentication, no artifact download, no snapshots) are resolved below. One remains: `max_cost_microusd`, `max_agents` and `max_depth` are validated and stored but not enforced until M3.
 
-## M2: Recovery and controls ✅ (M2-8 open)
+## M2: Recovery and controls (done-when met; operator pause and M2-8 open)
 
 - [x] **M2-1 Lease reaper, heartbeat, activation takeover.** `TestConcurrentClaim`, `TestExpiredLeaseRejectsStaleCommit`, `TestActivationTakeoverAfterCrash`, `TestHeartbeatKeepsLongCallLeased`, `TestLostLeaseCancelsCallAndRecordsNothing`.
 - [x] **M2-2 Reclaim and retry policy** per safety class, with persisted backoff, the same operation ID and one receipt per effect ([ADR 0006](docs/adr/0006-recovery-and-retry-policy.md)). `TestUncertainWriteIsNotRetried`, `TestTransientModelFailureRetries`, `TestRetriesAreBounded`, `TestDuplicateDeliveryNotDoubleCommitted`.
 - [x] **M2-3 Fault injection** with real SIGKILL at protocol barriers, a fake remote service and `-tags faultinject`. `TestKillBeforeEffectDispatch`, `TestKillAfterRemoteWrite` (continues through reconcile and resume), `TestKillAfterReceiptCommit`, `TestDefaultBinaryHasNoFaultHooks`.
-- [x] **M2-4 Cancel and resume** ([ADR 0007](docs/adr/0007-controls-auth-and-artifact-access.md)). `TestCancelledAgentLateReceipt`, `TestTerminalAgentNotResurrected`. Pause as an operator command is not implemented; agents pause only on an unknown effect outcome.
+- [x] **M2-4 Cancel and resume** ([ADR 0007](docs/adr/0007-controls-auth-and-artifact-access.md)). `TestCancelledAgentLateReceipt`, `TestTerminalAgentNotResurrected`.
+- [ ] **Operator pause.** Not implemented (deviation in ADR 0007): agents pause only on an unknown tool outcome, and resume is its reconciliation.
 - [x] **M2-5 Auth and artifact access.** `TestArtifactIsolation`, `TestParseTokensRejectsMalformed`, `TestAPITokensFromEnvironmentOnly`. The loopback-only rule stays.
 - [x] **M2-6 Snapshots** every `snapshot_every` events (default 50). `TestSnapshotReplay`. Schema upgrade test on real M1 data: `TestUpgradeFromV1Data`.
 - [x] **M2-7 SSE reconnect** across events committed while the client was away: `TestEventReconnect`. "Concurrent writers" to one swarm need several agents, so that part waits for M3.
 - [x] Agents waiting on a provider hold no goroutine: `TestWaitingAgentsHoldNoGoroutines` (300 waiting agents, 9 extra goroutines).
-- [ ] **M2-8 Operations.** Artifact GC for unreferenced blobs, optional `LISTEN/NOTIFY` wake-up hints, a backup and restore drill, and a separate worker binary. Not started; none of these block M3.
+- [ ] **M2-8 Operations.** Artifact GC for unreferenced blobs, optional `LISTEN/NOTIFY` wake-up hints, a backup and restore drill, a separate worker binary, and a dead-letter bound for step items that fail deterministically (ADR 0006). Not started; none of these block M3.
 
 Done when (spec §19): real process kill/restart tests pass ✅; stale commit rejected ✅; uncertain write never blindly retried ✅; duplicate delivery not double-committed ✅; terminal agent not resurrected ✅; event stream reconnect works ✅; agents do not stay resident while waiting ✅.
 

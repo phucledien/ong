@@ -66,6 +66,29 @@ double-commits a redelivered item, and never resurrects a terminal agent.
    `TestUpgradeFromV1Data` migrates it and requires replay to equal the
    stored projection for every agent, before and after running queued work.
 
+10. **M1 agents stranded in `running`.** Migration 0002 backfills the
+    activation lease from each running agent's last `agent.activated` event,
+    so a step item left leased by a dead M1 process is taken over after the
+    upgrade (`TestUpgradeFromV1Data` builds that case and fails without the
+    backfill).
+
+## Known limits (deviations)
+
+- **Provider retry guidance is not honoured.** A `Retry-After` from a
+  provider is ignored; backoff is always the configured exponential schedule.
+  The scripted provider sends none. Revisit with the first real provider (M4).
+- **A takeover uses a step.** `agent.activated` counts toward
+  `max_steps_per_agent`, so a crash during an activation costs the agent
+  one step of its budget.
+- **Step items have no attempt bound.** A step whose handler fails
+  deterministically (not a crash) is left leased, requeued when the lease
+  expires, and retried every lease period forever, without corrupting state.
+  A dead-letter state with an operator view is future work (M2-8 or later).
+- **Cancel leaves in-flight items to the claimer.** `CancelAgentWork` closes
+  queued steps and the items of effects it cancels. An item whose effect is
+  already `dispatch_started` stays open, so the next claimer records the
+  `unknown` receipt.
+
 ## Consequences
 
 - A paused agent needs an operator (reconcile and resume, ADR 0007).
