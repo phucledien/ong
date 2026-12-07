@@ -73,3 +73,4 @@ Operator pause (not implemented), step dead-lettering (not implemented), provide
 `.github/workflows/ci.yml` runs fmt-check, vet, `go mod verify`, unit tests (race), integration, e2e and build on `ubuntu-latest` against the pinned PostgreSQL 18.7 service.
 
 - First run, commit `3d0a2ad`: [run 47828890308](https://github.com/phucledien/ong/actions/runs/47828890308) **passed** in 1m18s. The log shows all 12 DB-backed tests passing; none skipped, since `ONG_REQUIRE_DB=1` turns a missing database into a failure.
+- M2, PR #1 (branch `m2-recovery`, commit `27bfc42`): [run 47835428727](https://github.com/phucledien/ong/actions/runs/47835428727) **passed**. The log shows 31 verbose tests passing (26 integration, 5 e2e including the three SIGKILL tests built with `-tags faultinject` on Linux) and 0 skipped. `TestWaitingAgentsHoldNoGoroutines` measured 4 → 13 goroutines there as well.
