@@ -65,7 +65,7 @@ The model proposes actions; it never supplies grants. Grants come from the persi
 ```text
 pending ──► dispatch_started ──► succeeded
    │               ├──────────► definitely_failed
-   │               └──────────► unknown ──► succeeded | definitely_failed   (reconciliation, M2)
+   │               └──────────► unknown ──► succeeded | definitely_failed   (operator reconciliation: POST /v1/agents/{id}/resume)
    └──► cancelled_before_dispatch
 ```
 

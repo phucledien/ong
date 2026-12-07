@@ -12,13 +12,15 @@ Precedence: built-in defaults < YAML file (`--config` or `ONG_CONFIG`; unknown k
 | `ONG_OWNER_ID` | owner all requests act as (default `local`) |
 | `ONG_LOG_LEVEL`, `ONG_LOG_FORMAT` | `debug`/`info`/`warn`/`error`; `text`/`json` |
 | `ONG_WORKER_ENABLED` | run the co-located worker (default true) |
+| `ONG_API_TOKENS` | `owner:sha256hex,...`; when set, `/v1/` needs a bearer token. Environment only. Generate with `ong token` |
 | `ONG_SERVER` | CLI: server URL |
+| `ONG_TOKEN` | CLI: bearer token |
 
-Startup fails fast when validation fails. Examples: `effect_timeout` must be at least 5s shorter than `lease_duration` (there is no heartbeat until M2), `shutdown_grace` must be shorter than `lease_duration`, and the bind address must be loopback. It also fails if the schema is not at the latest migration (`--migrate` applies migrations at startup).
+Startup fails fast when validation fails. Examples: `heartbeat_interval` must be at most a third of `lease_duration`, `shutdown_grace` must be shorter than `lease_duration`, `retry_max_delay` must be at least `retry_base_delay`, `ONG_API_TOKENS` must parse, and the bind address must be loopback. It also fails if the schema is not at the latest migration (`--migrate` applies migrations at startup).
 
 ## Processes
 
-- `ong-server` serves the API and runs the worker. `--no-worker` serves only the API. Separate worker processes are M2+.
+- `ong-server` serves the API and runs the worker. `--no-worker` serves only the API. A separate worker binary is M2-8 (open); several `ong-server` processes against one database already share work safely (leases and fences).
 - `GET /healthz` is liveness. `GET /readyz` checks the database and that the schema version equals the embedded latest migration.
 
 ## Shutdown
@@ -41,8 +43,14 @@ Unfinished work is never marked successful.
 
 ## Troubleshooting
 
-- *Agent stuck in `running` or an effect stuck in `dispatch_started`*: a process died mid-step. M1 has no reaper. Inspect `work_items WHERE state = 'leased'`. Recovery tooling is M2-1/M2-2.
+- *Agent `paused` with an `unknown` effect*: a non-idempotent call may or may not have happened (a crash or an unclassified error). Check the external system, then `ong resume AGENT --effect EFFECT --outcome succeeded|definitely_failed [--result JSON] --note "how you know"`.
+- *Work after a crash*: expired leases are requeued every `reaper_interval`; no manual step is needed.
 - *`schema version N, want M`*: run `make migrate`.
-- *`http.addr ... is not a loopback address`*: intended. The API has no auth yet.
+- *`http.addr ... is not a loopback address`*: intended. Tokens exist, but there is no TLS or rate limiting.
 
 See [durability.md](durability.md) for backup and restore.
+
+## Controls
+
+- `ong cancel SWARM_ID [--reason TEXT]`: cancels every live agent; calls already in flight finish and are recorded without waking the agent.
+- `ong resume AGENT_ID --effect EFFECT_ID --outcome ...`: reconciles an unknown effect and resumes the agent.

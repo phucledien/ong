@@ -22,30 +22,25 @@ Done when: `go build ./...`, `go test ./...` and `go vet ./...` pass, the health
 
 Done when (all demonstrated): a scripted agent is created; the model requests a deterministic tool; the tool writes an artifact; the model completes and the accepted result persists; journal replay equals the projection; the CLI inspects the full run; after the server restarts, the result can still be retrieved.
 
-### Known M1 limits (by design, fixed in M2)
+### M1 limits, as resolved in M2
 
-- **No lease reaper or heartbeat.** If a process dies mid-activation or mid-effect, its work item stays `leased` and the agent does not progress. Nothing is lost or duplicated, but recovery is manual until M2.
-- **No retries.** `rate_limited` and `transient` provider errors are recorded as `definitely_failed`, so the agent fails. An `unknown` model outcome also fails the agent. An `unknown` tool outcome pauses it, and there is no resume API yet.
-- An effect found in `dispatch_started` when claimed is refused, not retried. This can only happen after a crash.
-- **No authentication.** The server refuses to bind a non-loopback address. All requests act as the configured `owner_id`.
-- `max_cost_microusd`, `max_agents` and `max_depth` are validated and stored but not enforced: budgets arrive in M3, and an M1 swarm has exactly one agent. Steps are enforced (`min(max_steps_per_agent, max_total_steps)`).
-- No artifact download endpoint (`GET /v1/artifacts/{id}`, M2). The API returns artifact metadata and the SHA-256.
-- No snapshots: replay always starts from the first event. This is fine at M1 journal sizes (13 events per run).
+The M1 limits (no reaper or heartbeat, no retries, refusing `dispatch_started` effects, no authentication, no artifact download, no snapshots) are resolved below. One remains: `max_cost_microusd`, `max_agents` and `max_depth` are validated and stored but not enforced until M3.
 
-## M2: Recovery and controls (next)
+## M2: Recovery and controls ✅ (M2-8 open)
 
-Prioritized tickets:
+- [x] **M2-1 Lease reaper, heartbeat, activation takeover.** `TestConcurrentClaim`, `TestExpiredLeaseRejectsStaleCommit`, `TestActivationTakeoverAfterCrash`, `TestHeartbeatKeepsLongCallLeased`, `TestLostLeaseCancelsCallAndRecordsNothing`.
+- [x] **M2-2 Reclaim and retry policy** per safety class, with persisted backoff, the same operation ID and one receipt per effect ([ADR 0006](docs/adr/0006-recovery-and-retry-policy.md)). `TestUncertainWriteIsNotRetried`, `TestTransientModelFailureRetries`, `TestRetriesAreBounded`, `TestDuplicateDeliveryNotDoubleCommitted`.
+- [x] **M2-3 Fault injection** with real SIGKILL at protocol barriers, a fake remote service and `-tags faultinject`. `TestKillBeforeEffectDispatch`, `TestKillAfterRemoteWrite` (continues through reconcile and resume), `TestKillAfterReceiptCommit`, `TestDefaultBinaryHasNoFaultHooks`.
+- [x] **M2-4 Cancel and resume** ([ADR 0007](docs/adr/0007-controls-auth-and-artifact-access.md)). `TestCancelledAgentLateReceipt`, `TestTerminalAgentNotResurrected`. Pause as an operator command is not implemented; agents pause only on an unknown effect outcome.
+- [x] **M2-5 Auth and artifact access.** `TestArtifactIsolation`, `TestParseTokensRejectsMalformed`, `TestAPITokensFromEnvironmentOnly`. The loopback-only rule stays.
+- [x] **M2-6 Snapshots** every `snapshot_every` events (default 50). `TestSnapshotReplay`. Schema upgrade test on real M1 data: `TestUpgradeFromV1Data`.
+- [x] **M2-7 SSE reconnect** across events committed while the client was away: `TestEventReconnect`. "Concurrent writers" to one swarm need several agents, so that part waits for M3.
+- [x] Agents waiting on a provider hold no goroutine: `TestWaitingAgentsHoldNoGoroutines` (300 waiting agents, 9 extra goroutines).
+- [ ] **M2-8 Operations.** Artifact GC for unreferenced blobs, optional `LISTEN/NOTIFY` wake-up hints, a backup and restore drill, and a separate worker binary. Not started; none of these block M3.
 
-1. **M2-1 Lease reaper, heartbeat, activation takeover.** Re-enable expired `agent.step` items. Let `Activate` take over a `running` agent whose activation fence is older. Heartbeat extends only an unexpired lease with a matching owner and fence. Tests: `TestConcurrentClaim`, `TestExpiredLeaseRejectsStaleCommit` (full handler path).
-2. **M2-2 Effect reconciliation and retry.** Per-safety-class policy for `dispatch_started` and `unknown` (§7.3). Persist backoff in `available_at` with jitter. Add a model retry policy with a new attempt and the same `operation_id`.
-3. **M2-3 Fault-injection harness.** Real subprocess kill at protocol barriers, plus a fake remote service with its own storage. Tests: `TestKillBeforeEffectDispatch`, `TestKillAfterRemoteWrite`, `TestKillAfterReceiptCommit`. Hooks are test-only.
-4. **M2-4 Cancel, pause, resume.** `POST /v1/swarms/{id}/cancel` and `POST /v1/agents/{id}/resume`. Test: `TestCancelledAgentLateReceipt`. The domain already ignores late receipts for terminal agents, and the dispatcher already cancels pending effects of terminal agents.
-5. **M2-5 Auth and artifact access.** A bearer token resolves to an owner, compared in constant time. `GET /v1/artifacts/{id}`. Test: `TestArtifactIsolation`. Lift the loopback-only rule only together with a documented TLS setup.
-6. **M2-6 Snapshots.** `agent_snapshots` every 100 events, with replay-from-snapshot tests.
-7. **M2-7 SSE under concurrent writers.** `TestEventReconnect` with concurrent writers. Resuming from a cursor is already tested.
-8. **M2-8 Operations.** Artifact GC for unreferenced blobs, optional `LISTEN/NOTIFY` wake-up hints, and a backup/restore drill.
+Done when (spec §19): real process kill/restart tests pass ✅; stale commit rejected ✅; uncertain write never blindly retried ✅; duplicate delivery not double-committed ✅; terminal agent not resurrected ✅; event stream reconnect works ✅; agents do not stay resident while waiting ✅.
 
-**Recommended next ticket: M2-1 together with M2-3.** The reaper is the change most likely to introduce a stale-commit bug, so it should land with the kill/restart harness that proves it.
+**Recommended next:** M3 starts with the DAG and parent/child spawn under the swarm lock, together with budgets. Abandoned model attempts can be billed and must be counted conservatively (ADR 0006).
 
 ## M3: Swarm engine
 

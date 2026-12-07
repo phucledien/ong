@@ -2,7 +2,7 @@
 # Precedence: defaults < this file < ONG_* environment < flags.
 # Unknown keys are rejected. Put secrets in the environment, not here.
 http:
-  addr: 127.0.0.1:8080        # loopback only until API authentication lands (M2)
+  addr: 127.0.0.1:8080        # loopback only (no TLS or rate limiting); tokens: ONG_API_TOKENS env
 database:
   max_conns: 16               # url comes from ONG_DATABASE_URL
 artifacts:

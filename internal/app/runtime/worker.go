@@ -170,8 +170,12 @@ func (w *Worker) runHandler(ctx context.Context, p pool, l ports.Lease) {
 		}
 	}()
 	if err := p.run(ctx, l); err != nil {
-		if errors.Is(err, ports.ErrStaleLease) {
-			log.Warn("stale lease: commit rejected", "error", err)
+		switch {
+		case errors.Is(err, ports.ErrStaleLease), errors.Is(err, errLeaseLost):
+			log.Warn("lease lost: nothing recorded", "error", err)
+			return
+		case errors.Is(err, errAbandoned):
+			log.Info("call abandoned at shutdown; recovery will judge it", "duration", time.Since(start))
 			return
 		}
 		log.Error("handler failed; work item stays leased for recovery", "error", err, "duration", time.Since(start))

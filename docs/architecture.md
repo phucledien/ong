@@ -41,8 +41,9 @@ flowchart TB
 ## Runtime model
 
 - **Agents are rows, not goroutines.** The worker runs three bounded pools: `agent.step` (16), `model.invoke` (4) and `tool.invoke` (4). Each pool claims only as many items as it has free slots, using `FOR UPDATE SKIP LOCKED`. An agent that is waiting occupies no memory and no slot.
-- **Activation** (an `agent.step` work item) runs in three short transactions. (1) Claim: lease plus fence. (2) Commit `agent.activated`, which moves the agent to `running`. (3) Load the pending receipt outside any transaction, then commit `Decide(Step)`. That commit writes the events, any effect intents and their work items, and marks the step item done.
-- **Effect dispatch** (a `model.invoke` or `tool.invoke` work item) runs in three steps. (1) Commit the attempt and `dispatch_started`. (2) Call the provider or tool with **no transaction open**. (3) Commit the receipt, the artifact rows, the effect status, the agent's `*.completed` event and the next `agent.step`, all in one transaction.
+- **Activation** (an `agent.step` work item) runs in three short transactions. (1) Claim: lease plus fence. (2) Commit `agent.activated`, which moves the agent to `running` and records the item and fence; a reclaimed item with a higher fence takes the activation over after a crash. (3) Load the pending receipt outside any transaction, then commit `Decide(Step)`. That commit writes the events, any effect intents and their work items, and marks the step item done.
+- **Effect dispatch** (a `model.invoke` or `tool.invoke` work item) runs in three steps. (1) Decide what the claim means (first try, reclaim after a crash, duplicate, cancelled agent; ADR 0006), then commit the attempt and `dispatch_started`. (2) Call the provider or tool with **no transaction open**, while a heartbeat renews the lease. (3) Commit the receipt, the artifact rows, the effect status, the agent's `*.completed` event and the next `agent.step` in one transaction, or schedule a retry with persisted backoff.
+- **Recovery** is a reaper that requeues expired leases every `reaper_interval`. It decides nothing else; the next claimer does.
 - **Polling** is the wake-up mechanism (250ms by default). `LISTEN/NOTIFY` may be added later as a hint, never as the source of truth.
 
 ```mermaid
@@ -68,9 +69,9 @@ sequenceDiagram
 - **Stream cursors** (`swarm_events.cursor`) come from `swarms.event_cursor`, incremented under the swarm row lock. A later transaction cannot obtain a higher cursor until the earlier one commits, so an SSE reader that polls `cursor > N` never skips a committed event.
 - **Agent version** equals the sequence number of its last journal event. `UpdateAgent` is a compare-and-set on it.
 
-## Data model (migration 0001)
+## Data model (migrations 0001 and 0002)
 
-`swarms`, `agents`, `agent_events` (append-only), `effect_intents`, `effect_attempts`, `effect_receipts` (append-only; one known outcome per effect), `artifacts` (unique per swarm and SHA-256), `work_items` (one active `agent.step` per agent, enforced by a partial unique index), `commands` (idempotency keys), `swarm_events` (append-only stream). Tables for later milestones (budgets, joins, messages, approvals, snapshots, workers) are not created yet.
+`swarms`, `agents`, `agent_events` (append-only), `effect_intents`, `effect_attempts`, `effect_receipts` (append-only; one known outcome per effect), `artifacts` (unique per swarm and SHA-256), `work_items` (one active `agent.step` per agent, enforced by a partial unique index), `commands` (idempotency keys), `swarm_events` (append-only stream). Migration 0002 adds the `cancelled` swarm status, attempt outcomes, reconciliation receipts (`source`, `actor_id`, no attempt) and `agent_snapshots`. Tables for later milestones (budgets, joins, messages, approvals, workers) are not created yet.
 
 Effect requests and small structured results (model actions, tool output JSON) are stored inline as bounded JSONB: 64 KiB for model output and 256 KiB for tool output. Content produced by tools goes to the artifact store; the database holds only its hash and metadata. See ADR 0005.
 
@@ -84,4 +85,8 @@ Effect requests and small structured results (model actions, tool output JSON) a
 | `ungranted-tool` | the model proposes an ungranted tool → `policy_denied` |
 | `unproduced-artifact` | the model claims a result it never produced → `output_contract_violation` |
 | `provider-error` | the provider rejects the request → `model_failed` |
-| `slow-model` | the first call takes 5s; used to interrupt a call during shutdown |
+| `slow-model` | the first call takes 5s; used for shutdown, heartbeat, cancel and residency tests |
+| `transient-model` | the first turn fails twice with `transient`, then succeeds: retry with backoff |
+| `rate-limited` | every attempt is rate limited: bounded retries end in `model_failed` |
+
+The `faultinject` build adds the `fault-remote-append` template and fixture with the non-idempotent `test.remote_append` tool (tests only).

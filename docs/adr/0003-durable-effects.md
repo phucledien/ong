@@ -18,7 +18,7 @@ Model and tool calls are nondeterministic and may have side effects. Exactly-onc
 Calling providers inside the activation transaction (holds locks across I/O), or fire-and-forget goroutines (not durable).
 
 ## Consequences
-Until M2 adds reconciliation and a reaper, a crash between the marker and the receipt leaves the effect stuck rather than duplicated. That is the safe failure mode.
+Until M2 adds reconciliation and a reaper, a crash between the marker and the receipt leaves the effect stuck rather than duplicated. That is the safe failure mode. (M2 resolved this; see ADR 0006.)
 
 ## Validation
 `TestScriptedAgentCompletes` checks that every effect has exactly one finished attempt and one receipt. The kill tests at each barrier are M2-3.

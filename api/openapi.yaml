@@ -1,11 +1,13 @@
 openapi: 3.1.0
 info:
   title: ong API
-  version: 0.1.0
+  version: 0.2.0
   description: |
-    Milestone M1 surface. JSON is snake_case, IDs are opaque strings and
-    timestamps are RFC 3339. There is no authentication yet: the server binds
-    loopback only and every request acts as the configured owner. Errors use
+    Milestone M2 surface. JSON is snake_case, IDs are opaque strings and
+    timestamps are RFC 3339. When the server sets ONG_API_TOKENS, every /v1/
+    request needs "Authorization: Bearer <token>" and acts as the token's
+    owner; otherwise requests act as the configured owner. Another owner's
+    resources are 404. The server binds loopback only. Errors use
     {"error": {"code", "message", "request_id"}}.
   license:
     name: Apache-2.0
@@ -112,7 +114,67 @@ paths:
                   events: {type: array, items: {$ref: "#/components/schemas/Event"}}
                   next_after: {type: [integer, "null"]}
         "404": {$ref: "#/components/responses/Error"}
+  /v1/swarms/{id}/cancel:
+    post:
+      summary: Cancel a swarm
+      description: Cancels every live agent. Effects in flight finish and are recorded without waking the agent. Cancelling a cancelled swarm returns it again (idempotent by state); a completed or failed swarm returns 409.
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {reason: {type: string, maxLength: 500}}}
+      responses:
+        "200": {description: Cancelled, content: {application/json: {schema: {$ref: "#/components/schemas/Swarm"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v1/agents/{id}/resume:
+    post:
+      summary: Reconcile the unknown effect that paused an agent, and resume it
+      description: Appends a receipt with source "reconciliation" (the unknown receipt stays) and emits agent.resumed in one transaction. A second call finds the effect reconciled and returns 409.
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [effect_id, outcome]
+              properties:
+                effect_id: {type: string}
+                outcome: {type: string, enum: [succeeded, definitely_failed]}
+                result: {description: "JSON result of a succeeded effect, under 64 KiB"}
+                note: {type: string, maxLength: 500}
+      responses:
+        "200": {description: Resumed, content: {application/json: {schema: {type: object, properties: {agent: {type: object}}}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v1/artifacts/{id}:
+    get:
+      summary: Download an artifact
+      description: Owner-scoped lookup by ID. The content is verified against its SHA-256 before sending. Served as an attachment with nosniff; the stored media type is in X-Artifact-Media-Type.
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        "200":
+          description: Artifact bytes
+          headers:
+            Digest: {schema: {type: string}, description: "sha-256=<hex>"}
+            X-Artifact-Media-Type: {schema: {type: string}}
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "500": {$ref: "#/components/responses/Error"}
+security:
+  - bearerAuth: []
+  - {}
 components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, description: "Required when the server sets ONG_API_TOKENS"}
   parameters:
     ID: {name: id, in: path, required: true, schema: {type: string}}
   responses:
