@@ -1,0 +1,16 @@
+{
+  "name": "transient-model",
+  "description": "The first model turn fails twice with a transient error, then succeeds; the rest is scripted-single. Exercises retry with backoff.",
+  "turns": [
+    {
+      "error": "transient",
+      "fail_attempts": 2,
+      "output": {"action": "tool_call", "tool": "text.transform", "arguments": {"op": "uppercase", "text": "$goal"}},
+      "usage": {"input_tokens": 120, "output_tokens": 24}
+    },
+    {
+      "output": {"action": "final", "output": {"summary": "Upper-cased the goal after retries.", "artifact_id": "$last_artifact"}},
+      "usage": {"input_tokens": 180, "output_tokens": 20}
+    }
+  ]
+}

@@ -67,6 +67,9 @@ type CreateSwarm struct {
 	Templates map[string]Template
 	Fixtures  FixtureCatalog
 	Defaults  policy.SwarmLimits
+	// Journal commits the root agent's first decision. Nil uses a committer
+	// without snapshots.
+	Journal *journal.Committer
 }
 
 // Result is the outcome of a create.
@@ -169,7 +172,7 @@ func (c *CreateSwarm) Execute(ctx context.Context, owner, idempotencyKey string,
 		if err != nil {
 			return err
 		}
-		if _, err := journal.Commit(ctx, tx, c.IDs, sw, agent.State{}, d, now); err != nil {
+		if _, err := c.committer().Commit(ctx, tx, sw, agent.State{}, d, now); err != nil {
 			return err
 		}
 		sw.EventCursor = 1 + int64(len(d.Events))
@@ -177,4 +180,11 @@ func (c *CreateSwarm) Execute(ctx context.Context, owner, idempotencyKey string,
 		return nil
 	})
 	return res, err
+}
+
+func (c *CreateSwarm) committer() *journal.Committer {
+	if c.Journal != nil {
+		return c.Journal
+	}
+	return &journal.Committer{IDs: c.IDs}
 }

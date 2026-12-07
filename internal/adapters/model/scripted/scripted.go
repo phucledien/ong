@@ -31,6 +31,9 @@ type Turn struct {
 	Usage   ports.Usage      `json:"usage"`
 	Error   ports.ErrorClass `json:"error,omitempty"`
 	DelayMS int              `json:"delay_ms,omitempty"`
+	// FailAttempts > 0 returns Error for attempts 1..FailAttempts of this
+	// turn and Output afterwards, so retries stay deterministic.
+	FailAttempts int `json:"fail_attempts,omitempty"`
 }
 
 // Fixture is a named script.
@@ -63,17 +66,37 @@ func New() (*Provider, error) {
 		if err := dec.Decode(&f); err != nil {
 			return nil, fmt.Errorf("scripted: fixture %s: %w", e.Name(), err)
 		}
-		if f.Name+".json" != e.Name() || len(f.Turns) == 0 {
-			return nil, fmt.Errorf("scripted: fixture %s: name must match file and have turns", e.Name())
+		if f.Name+".json" != e.Name() {
+			return nil, fmt.Errorf("scripted: fixture %s: name must match file", e.Name())
 		}
-		for i, t := range f.Turns {
-			if (len(t.Output) == 0) == (t.Error == "") {
-				return nil, fmt.Errorf("scripted: fixture %s turn %d: exactly one of output or error", f.Name, i+1)
-			}
+		if err := p.Add(f); err != nil {
+			return nil, err
 		}
-		p.fixtures[f.Name] = f
 	}
 	return p, nil
+}
+
+// Add registers a fixture after validating it. Builds with extra tools (the
+// fault-injection build) use it to add fixtures for those tools.
+func (p *Provider) Add(f Fixture) error {
+	if f.Name == "" || len(f.Turns) == 0 {
+		return fmt.Errorf("scripted: fixture %q: needs a name and turns", f.Name)
+	}
+	if _, dup := p.fixtures[f.Name]; dup {
+		return fmt.Errorf("scripted: fixture %q registered twice", f.Name)
+	}
+	for i, t := range f.Turns {
+		switch {
+		case t.FailAttempts < 0:
+			return fmt.Errorf("scripted: fixture %s turn %d: negative fail_attempts", f.Name, i+1)
+		case t.FailAttempts > 0 && (len(t.Output) == 0 || t.Error == ""):
+			return fmt.Errorf("scripted: fixture %s turn %d: fail_attempts needs both error and output", f.Name, i+1)
+		case t.FailAttempts == 0 && (len(t.Output) == 0) == (t.Error == ""):
+			return fmt.Errorf("scripted: fixture %s turn %d: exactly one of output or error", f.Name, i+1)
+		}
+	}
+	p.fixtures[f.Name] = f
+	return nil
 }
 
 // ID returns the provider ID.
@@ -109,8 +132,8 @@ func (p *Provider) Generate(ctx context.Context, req ports.ModelRequest) (ports.
 			return ports.ModelResponse{}, &ports.ProviderError{Class: ports.ErrCancelled, Err: ctx.Err()}
 		}
 	}
-	if t.Error != "" {
-		return ports.ModelResponse{}, &ports.ProviderError{Class: t.Error, Err: errors.New("scripted failure")}
+	if t.Error != "" && (t.FailAttempts == 0 || req.Attempt <= t.FailAttempts) {
+		return ports.ModelResponse{}, &ports.ProviderError{Class: t.Error, Err: fmt.Errorf("scripted failure on attempt %d", req.Attempt)}
 	}
 	out, err := substitute(t.Output, req)
 	if err != nil {

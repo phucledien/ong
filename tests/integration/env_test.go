@@ -18,6 +18,7 @@ import (
 	"github.com/phucledien/ong/internal/adapters/postgres"
 	"github.com/phucledien/ong/internal/adapters/tools"
 	"github.com/phucledien/ong/internal/app/commands"
+	"github.com/phucledien/ong/internal/app/journal"
 	"github.com/phucledien/ong/internal/app/ports"
 	"github.com/phucledien/ong/internal/app/runtime"
 	"github.com/phucledien/ong/internal/domain/policy"
@@ -39,6 +40,12 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	pool, _ := pgtest.Schema(t)
+	return newEnvOn(t, pool)
+}
+
+// newEnvOn wires the runtime over an existing, migrated schema.
+func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
+	t.Helper()
 	dir := t.TempDir()
 	arts, err := artifactfs.New(dir)
 	if err != nil {
@@ -61,7 +68,9 @@ func newEnv(t *testing.T) *env {
 		worker: &runtime.Worker{Store: store, Clock: clock, IDs: gen, Model: provider, Tools: reg, Artifacts: arts, Log: log,
 			Cfg: runtime.Config{WorkerID: "test-worker", StepConcurrency: 4, ModelConcurrency: 2, ToolConcurrency: 2, ClaimBatchSize: 4,
 				PollInterval: 10 * time.Millisecond, LeaseDuration: 30 * time.Second, EffectTimeout: 5 * time.Second,
-				MaxToolOutputBytes: 262144, ShutdownGrace: 2 * time.Second}},
+				MaxToolOutputBytes: 262144, ShutdownGrace: 2 * time.Second, HeartbeatInterval: time.Second, ReaperInterval: 50 * time.Millisecond,
+				MaxEffectAttempts: 3, RetryBaseDelay: 10 * time.Millisecond, RetryMaxDelay: 50 * time.Millisecond},
+			Journal: &journal.Committer{IDs: gen, SnapshotEvery: 4}},
 	}
 }
 

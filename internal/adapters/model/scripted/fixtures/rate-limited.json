@@ -1,0 +1,7 @@
+{
+  "name": "rate-limited",
+  "description": "Every attempt is rate limited. After max_effect_attempts the model effect definitely fails and the agent fails with model_failed.",
+  "turns": [
+    {"error": "rate_limited"}
+  ]
+}

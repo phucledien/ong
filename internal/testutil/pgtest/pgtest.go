@@ -33,6 +33,16 @@ func BaseURL(t testing.TB) string {
 // whose search_path points at it. Both are cleaned up with the test.
 func Schema(t testing.TB) (*pgxpool.Pool, string) {
 	t.Helper()
+	pool, u, _ := EmptySchema(t)
+	if _, err := postgres.Migrate(context.Background(), pool); err != nil {
+		t.Fatal(err)
+	}
+	return pool, u
+}
+
+// EmptySchema is Schema without migrations; it also returns the schema name.
+func EmptySchema(t testing.TB) (*pgxpool.Pool, string, string) {
+	t.Helper()
 	ctx := context.Background()
 	base := BaseURL(t)
 	admin, err := postgres.Open(ctx, base, 2)
@@ -63,8 +73,5 @@ func Schema(t testing.TB) (*pgxpool.Pool, string) {
 		}
 		admin.Close()
 	})
-	if _, err := postgres.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	return pool, u.String()
+	return pool, u.String(), schema
 }

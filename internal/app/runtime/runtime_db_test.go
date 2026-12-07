@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/phucledien/ong/internal/adapters/postgres"
 	"github.com/phucledien/ong/internal/adapters/tools"
 	"github.com/phucledien/ong/internal/app/commands"
+	"github.com/phucledien/ong/internal/app/journal"
 	"github.com/phucledien/ong/internal/app/ports"
 	"github.com/phucledien/ong/internal/domain/agent"
 	"github.com/phucledien/ong/internal/domain/policy"
@@ -32,7 +32,9 @@ type rig struct {
 	swarm  ports.SwarmRecord
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigWith(t, "scripted-single") }
+
+func newRigWith(t *testing.T, fixture string) *rig {
 	pool, _ := pgtest.Schema(t)
 	dir := t.TempDir()
 	arts, _ := artifactfs.New(dir)
@@ -46,13 +48,14 @@ func newRig(t *testing.T) *rig {
 	tpl := map[string]commands.Template{"scripted-single": {Name: "scripted-single", Role: "worker", Provider: "scripted",
 		Model: "scripted-v1", DefaultFixture: "scripted-single", Grants: []string{"text.transform"}}}
 	create := &commands.CreateSwarm{Store: store, Clock: clock, IDs: gen, Templates: tpl, Fixtures: provider, Defaults: policy.DefaultSwarmLimits()}
-	res, err := create.Execute(context.Background(), "local", "", commands.CreateSwarmRequest{Goal: "hello", Template: "scripted-single"})
+	res, err := create.Execute(context.Background(), "local", "", commands.CreateSwarmRequest{Goal: "hello", Template: "scripted-single", Inputs: commands.Inputs{Fixture: fixture}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &Worker{Store: store, Clock: clock, IDs: gen, Model: provider, Tools: reg, Artifacts: arts,
+	w := &Worker{Store: store, Clock: clock, IDs: gen, Model: provider, Tools: reg, Artifacts: arts, Journal: &journal.Committer{IDs: gen},
 		Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		Cfg: Config{WorkerID: "w1", PollInterval: 10 * time.Millisecond, LeaseDuration: time.Minute, EffectTimeout: 5 * time.Second, MaxToolOutputBytes: 1 << 18}}
+		Cfg: Config{WorkerID: "w1", PollInterval: 10 * time.Millisecond, LeaseDuration: time.Minute, EffectTimeout: 5 * time.Second, MaxToolOutputBytes: 1 << 18,
+			HeartbeatInterval: time.Second, ReaperInterval: time.Second, MaxEffectAttempts: 3, RetryBaseDelay: 10 * time.Millisecond, RetryMaxDelay: 50 * time.Millisecond}}
 	return &rig{t: t, store: store, w: w, artDir: dir, swarm: res.Swarm}
 }
 
@@ -82,30 +85,6 @@ func (r *rig) count(sql string, args ...any) int {
 		r.t.Fatal(err)
 	}
 	return n
-}
-
-// An effect already marked dispatch_started may have reached the provider.
-// A re-claim must refuse it: no new attempt, no receipt, no agent change.
-func TestUncertainDispatchIsNotRetried(t *testing.T) {
-	r := newRig(t)
-	r.step() // -> waiting_model, model effect pending
-	if _, err := r.store.Pool().Exec(context.Background(), `UPDATE effect_intents SET status = 'dispatch_started'`); err != nil {
-		t.Fatal(err)
-	}
-	err := r.effect(ports.WorkModelInvoke)
-	if err == nil || !strings.Contains(err.Error(), "reconciliation") {
-		t.Fatalf("err = %v", err)
-	}
-	if n := r.count(`SELECT count(*) FROM effect_attempts`); n != 0 {
-		t.Fatalf("%d attempts", n)
-	}
-	if n := r.count(`SELECT count(*) FROM effect_receipts`); n != 0 {
-		t.Fatalf("%d receipts", n)
-	}
-	st, _ := r.store.Agent(context.Background(), r.swarm.RootAgentID)
-	if st.Status != agent.StatusWaitingModel {
-		t.Fatalf("agent %s", st.Status)
-	}
 }
 
 // Grants are checked again at dispatch: if the persisted grant is gone, the

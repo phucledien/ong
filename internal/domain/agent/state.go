@@ -66,20 +66,26 @@ type State struct {
 	Status   Status        `json:"status"`
 	// Version is the sequence number of the last applied event. It doubles as
 	// the optimistic-concurrency version of the aggregate.
-	Version        int64          `json:"version"`
-	Steps          int            `json:"steps"`
-	ModelTurns     int            `json:"model_turns"`
-	ToolCalls      int            `json:"tool_calls"`
-	Waiting        *WaitCondition `json:"waiting,omitempty"`
-	Pending        *Input         `json:"pending,omitempty"`
-	History        []HistoryEntry `json:"history,omitempty"`
-	Artifacts      []string       `json:"artifacts,omitempty"`
-	ResultRef      *string        `json:"result_ref,omitempty"`
-	ResultSummary  *string        `json:"result_summary,omitempty"`
-	FailureCode    *string        `json:"failure_code,omitempty"`
-	FailureMessage *string        `json:"failure_message,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	Version    int64          `json:"version"`
+	Steps      int            `json:"steps"`
+	ModelTurns int            `json:"model_turns"`
+	ToolCalls  int            `json:"tool_calls"`
+	Waiting    *WaitCondition `json:"waiting,omitempty"`
+	Pending    *Input         `json:"pending,omitempty"`
+	// ActivationWorkItem and ActivationFence identify the lease that owns the
+	// current activation. They are set only while the agent is running.
+	ActivationWorkItem string `json:"activation_work_item,omitempty"`
+	ActivationFence    int64  `json:"activation_fence,omitempty"`
+	// UnresolvedEffect is the effect whose unknown outcome paused the agent.
+	UnresolvedEffect *string        `json:"unresolved_effect,omitempty"`
+	History          []HistoryEntry `json:"history,omitempty"`
+	Artifacts        []string       `json:"artifacts,omitempty"`
+	ResultRef        *string        `json:"result_ref,omitempty"`
+	ResultSummary    *string        `json:"result_summary,omitempty"`
+	FailureCode      *string        `json:"failure_code,omitempty"`
+	FailureMessage   *string        `json:"failure_message,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
 }
 
 // Exists reports whether the state has been created.
@@ -103,6 +109,7 @@ func (s State) clone() State {
 	}
 	c.History = append([]HistoryEntry(nil), s.History...)
 	c.Artifacts = append([]string(nil), s.Artifacts...)
+	c.UnresolvedEffect = cloneStr(s.UnresolvedEffect)
 	c.ResultRef = cloneStr(s.ResultRef)
 	c.ResultSummary = cloneStr(s.ResultSummary)
 	c.FailureCode = cloneStr(s.FailureCode)

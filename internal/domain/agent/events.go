@@ -24,6 +24,8 @@ const (
 	EventToolOutcomeUnknown EventType = "tool.outcome_unknown"
 	EventCompleted          EventType = "agent.completed"
 	EventFailed             EventType = "agent.failed"
+	EventCancelled          EventType = "agent.cancelled"
+	EventResumed            EventType = "agent.resumed"
 )
 
 // SchemaVersion is the payload schema version written by this code.
@@ -110,6 +112,20 @@ type Completed struct {
 	Summary   string `json:"summary"`
 }
 
+// Cancelled records a cancellation. Effects already dispatched may still
+// complete; their receipts are recorded but do not wake the agent.
+type Cancelled struct {
+	Reason string `json:"reason"`
+}
+
+// Resumed records an explicit resume of a paused agent after an operator
+// reconciled the unknown effect that paused it.
+type Resumed struct {
+	EffectID  string         `json:"effect_id"`
+	ReceiptID string         `json:"receipt_id"`
+	Outcome   effect.Outcome `json:"outcome"`
+}
+
 // Failed records a terminal failure with a stable error code.
 type Failed struct {
 	Code    string `json:"code"`
@@ -126,6 +142,8 @@ func (ToolCompleted) EventType() EventType      { return EventToolCompleted }
 func (ToolOutcomeUnknown) EventType() EventType { return EventToolOutcomeUnknown }
 func (Completed) EventType() EventType          { return EventCompleted }
 func (Failed) EventType() EventType             { return EventFailed }
+func (Cancelled) EventType() EventType          { return EventCancelled }
+func (Resumed) EventType() EventType            { return EventResumed }
 
 func required(fields ...string) error {
 	for i := 0; i+1 < len(fields); i += 2 {
@@ -191,7 +209,17 @@ func (p ToolOutcomeUnknown) validate() error {
 func (p Completed) validate() error {
 	return required("result_ref", p.ResultRef, "summary", p.Summary)
 }
-func (p Failed) validate() error { return required("code", p.Code) }
+func (p Failed) validate() error    { return required("code", p.Code) }
+func (p Cancelled) validate() error { return required("reason", p.Reason) }
+func (p Resumed) validate() error {
+	if err := required("effect_id", p.EffectID, "receipt_id", p.ReceiptID); err != nil {
+		return err
+	}
+	if p.Outcome != effect.OutcomeSucceeded && p.Outcome != effect.OutcomeDefinitelyFailed {
+		return fmt.Errorf("%w: resume needs a known outcome, got %q", ErrValidation, p.Outcome)
+	}
+	return nil
+}
 
 // EncodePayload validates and serializes a payload.
 func EncodePayload(p Payload) (json.RawMessage, error) {
@@ -229,6 +257,10 @@ func DecodePayload(t EventType, schemaVersion int, raw []byte) (Payload, error) 
 		p = &Completed{}
 	case EventFailed:
 		p = &Failed{}
+	case EventCancelled:
+		p = &Cancelled{}
+	case EventResumed:
+		p = &Resumed{}
 	default:
 		return nil, fmt.Errorf("%w: unknown event type %q", ErrUnsupportedSchema, t)
 	}
@@ -259,6 +291,10 @@ func DecodePayload(t EventType, schemaVersion int, raw []byte) (Payload, error) 
 	case *Completed:
 		v = *x
 	case *Failed:
+		v = *x
+	case *Cancelled:
+		v = *x
+	case *Resumed:
 		v = *x
 	}
 	if err := v.validate(); err != nil {
