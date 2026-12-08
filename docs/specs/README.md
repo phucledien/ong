@@ -6,6 +6,16 @@ Status values: `draft (owner review)` → `approved` → `done` (with the PR lin
 
 The handover specification is private and not in this repo. Specs cite its sections as "handover §N" and paraphrase; they never copy it.
 
+## Lanes
+
+`Lane` says how much review a spec gets, as in the ticket-loop kit:
+
+| Lane | When | Needs |
+|---|---|---|
+| tiny | A decision or small change, no new behaviour worth a design | The spec, one PR |
+| normal | A feature inside the current milestone that does not touch the core guarantees | Approved spec, tickets with tests |
+| full | Touches durability, locking, money, permissions or security | Approved spec, tickets with tests, and a separate review pass before merge |
+
 ## Sections every spec has
 
 - **Problem**: what is missing today.
