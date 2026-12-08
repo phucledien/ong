@@ -45,6 +45,8 @@ Done when (spec §19): real process kill/restart tests pass ✅; stale commit re
 
 ## M3: Swarm engine
 
+Split into specs for owner review in [docs/specs/](docs/specs/README.md), with the ticket order in [docs/specs/plan.md](docs/specs/plan.md). No M3 code is written until its spec is approved.
+
 A task DAG with cycle-safe mutation under the swarm lock, and parent/child spawn with atomic limit checks (count, depth, steps). Joins that cannot lose a wake-up when a child finishes first. A budget ledger with reservations in integer micro-USD, provider concurrency limits, deterministic evaluators with bounded fix-forward, and a scripted parallel-research example.
 
 ## M4: Operator console and first real model
