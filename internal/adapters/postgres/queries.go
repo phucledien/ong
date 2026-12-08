@@ -91,9 +91,14 @@ func (s *Store) AgentEvents(ctx context.Context, owner, agentID string, afterSeq
 // Journal loads and decodes an agent's full journal for replay. It is an
 // internal admin and test query, not scoped by owner.
 func (s *Store) Journal(ctx context.Context, agentID string) ([]agent.Event, error) {
+	return s.JournalAfter(ctx, agentID, 0)
+}
+
+// JournalAfter loads and decodes an agent's journal after seq.
+func (s *Store) JournalAfter(ctx context.Context, agentID string, afterSeq int64) ([]agent.Event, error) {
 	rows, err := s.pool.Query(ctx, `SELECT event_id, agent_id, seq, event_type, schema_version, payload,
 		coalesce(command_id, ''), coalesce(causation_id, ''), occurred_at
-		FROM agent_events WHERE agent_id = $1 ORDER BY seq`, agentID)
+		FROM agent_events WHERE agent_id = $1 AND seq > $2 ORDER BY seq`, agentID, afterSeq)
 	if err != nil {
 		return nil, err
 	}

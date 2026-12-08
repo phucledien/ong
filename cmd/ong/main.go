@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,10 +33,14 @@ Usage:
   ong list     [--json]
   ong inspect  SWARM_ID [--json]
   ong events   SWARM_ID [--after N] [--follow]
+  ong cancel   SWARM_ID [--reason TEXT]
+  ong resume   AGENT_ID --effect EFFECT_ID --outcome succeeded|definitely_failed [--result JSON] [--note TEXT]
+  ong token    [--owner local]                            generate an API token and its ONG_API_TOKENS entry
   ong migrate  [--database-url URL]                       apply migrations (local admin)
 
 Environment:
   ONG_SERVER        server URL (default http://127.0.0.1:8080)
+  ONG_TOKEN         bearer token, when the server sets ONG_API_TOKENS
   ONG_DATABASE_URL  database URL for migrate
 `
 
@@ -46,7 +51,8 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	c := &client{base: strings.TrimRight(envOr("ONG_SERVER", "http://127.0.0.1:8080"), "/"), http: &http.Client{Timeout: 30 * time.Second}, out: os.Stdout}
+	c := &client{base: strings.TrimRight(envOr("ONG_SERVER", "http://127.0.0.1:8080"), "/"), http: &http.Client{Timeout: 30 * time.Second},
+		out: os.Stdout, token: os.Getenv("ONG_TOKEN")}
 	var err error
 	args := os.Args[2:]
 	switch os.Args[1] {
@@ -60,6 +66,12 @@ func main() {
 		err = c.inspect(ctx, args)
 	case "events":
 		err = c.events(ctx, args)
+	case "cancel":
+		err = c.cancel(ctx, args)
+	case "resume":
+		err = c.resume(ctx, args)
+	case "token":
+		err = token(os.Stdout, args)
 	case "migrate":
 		err = migrate(ctx, args)
 	case "help", "-h", "--help":
@@ -97,9 +109,19 @@ func envOr(k, def string) string {
 }
 
 type client struct {
-	base string
-	http *http.Client
-	out  io.Writer
+	base  string
+	http  *http.Client
+	out   io.Writer
+	token string
+}
+
+// newRequest builds a request with the bearer token, if any.
+func (c *client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err == nil && c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	return req, err
 }
 
 type apiError struct {
@@ -119,7 +141,7 @@ func (c *client) do(ctx context.Context, method, path string, body any, headers 
 		}
 		rd = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	req, err := c.newRequest(ctx, method, path, rd)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +387,7 @@ func (c *client) stream(ctx context.Context, id string, after int64, follow bool
 	sseClient := &http.Client{} // no overall timeout for a stream
 	failures := 0
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/swarms/"+id+"/events", nil)
+		req, err := c.newRequest(ctx, http.MethodGet, "/v1/swarms/"+id+"/events", nil)
 		if err != nil {
 			return "", err
 		}
@@ -457,5 +479,67 @@ func migrate(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Printf("applied %d migration(s) %v; schema version %d\n", len(applied), applied, v)
+	return nil
+}
+
+func (c *client) cancel(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("cancel", flag.ExitOnError)
+	reason := fs.String("reason", "", "why the swarm is cancelled")
+	pos := parse(fs, args)
+	if len(pos) != 1 {
+		return errors.New("usage: ong cancel SWARM_ID [--reason TEXT]")
+	}
+	var sw swarm
+	if _, err := c.do(ctx, http.MethodPost, "/v1/swarms/"+pos[0]+"/cancel", map[string]string{"reason": *reason}, nil, &sw); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "swarm %s is %s\n", sw.ID, sw.Status)
+	return nil
+}
+
+func (c *client) resume(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("resume", flag.ExitOnError)
+	effectID := fs.String("effect", "", "the unknown effect the agent is paused on")
+	outcome := fs.String("outcome", "", "what really happened: succeeded or definitely_failed")
+	result := fs.String("result", "", "JSON result of a succeeded effect (optional)")
+	note := fs.String("note", "", "how the outcome was established")
+	pos := parse(fs, args)
+	if len(pos) != 1 || *effectID == "" || *outcome == "" {
+		return errors.New("usage: ong resume AGENT_ID --effect EFFECT_ID --outcome succeeded|definitely_failed [--result JSON] [--note TEXT]")
+	}
+	body := map[string]any{"effect_id": *effectID, "outcome": *outcome, "note": *note}
+	if *result != "" {
+		if !json.Valid([]byte(*result)) {
+			return errors.New("--result must be JSON")
+		}
+		body["result"] = json.RawMessage(*result)
+	}
+	var out struct {
+		Agent struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"agent"`
+	}
+	if _, err := c.do(ctx, http.MethodPost, "/v1/agents/"+pos[0]+"/resume", body, nil, &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "agent %s is %s\n", out.Agent.ID, out.Agent.Status)
+	return nil
+}
+
+// token prints a new random API token and the ONG_API_TOKENS entry (owner and
+// SHA-256 digest) to give the server. The server never sees the token itself
+// until a client presents it.
+func token(w io.Writer, args []string) error {
+	fs := flag.NewFlagSet("token", flag.ExitOnError)
+	owner := fs.String("owner", "local", "owner id the token acts as")
+	parse(fs, args)
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	tok := hex.EncodeToString(b)
+	sum := sha256.Sum256([]byte(tok))
+	fmt.Fprintf(w, "ONG_TOKEN=%s\nONG_API_TOKENS=%s:%s\n", tok, *owner, hex.EncodeToString(sum[:]))
 	return nil
 }

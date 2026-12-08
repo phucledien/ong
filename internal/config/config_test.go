@@ -42,11 +42,13 @@ func TestValidate(t *testing.T) {
 	base := Default()
 	base.Database.URL = "postgres://localhost/db"
 	cases := map[string]func(*Config){
-		"public bind":       func(c *Config) { c.HTTP.Addr = "0.0.0.0:8080" },
-		"missing db":        func(c *Config) { c.Database.URL = "" },
-		"timeout vs lease":  func(c *Config) { c.Runtime.EffectTimeout = Duration(29 * time.Second) },
-		"zero concurrency":  func(c *Config) { c.Runtime.ToolConcurrency = 0 },
-		"bad swarm default": func(c *Config) { c.SwarmDefaults.MaxAgents = 0 },
+		"public bind":        func(c *Config) { c.HTTP.Addr = "0.0.0.0:8080" },
+		"missing db":         func(c *Config) { c.Database.URL = "" },
+		"heartbeat vs lease": func(c *Config) { c.Runtime.HeartbeatInterval = Duration(11 * time.Second) },
+		"no retry attempts":  func(c *Config) { c.Runtime.MaxEffectAttempts = 0 },
+		"retry delays":       func(c *Config) { c.Runtime.RetryMaxDelay = Duration(time.Millisecond) },
+		"zero concurrency":   func(c *Config) { c.Runtime.ToolConcurrency = 0 },
+		"bad swarm default":  func(c *Config) { c.SwarmDefaults.MaxAgents = 0 },
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)
@@ -64,5 +66,22 @@ func TestValidate(t *testing.T) {
 		if err := c.Validate(); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
+	}
+}
+
+func TestAPITokensFromEnvironmentOnly(t *testing.T) {
+	if _, err := Load("", env(map[string]string{"ONG_API_TOKENS": "  "})); err == nil {
+		t.Fatal("empty ONG_API_TOKENS accepted")
+	}
+	c, err := Load("", env(map[string]string{"ONG_API_TOKENS": "local:abc"}))
+	if err != nil || c.APITokens != "local:abc" {
+		t.Fatalf("%q %v", c.APITokens, err)
+	}
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("apitokens: local:abc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p, env(nil)); err == nil {
+		t.Fatal("tokens accepted from a config file")
 	}
 }

@@ -28,7 +28,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := s.Queries.GetSwarm(ctx, s.Owner, id); err != nil {
+	if _, err := s.Queries.GetSwarm(ctx, s.owner(r), id); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -48,7 +48,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(s.SSEHeartbeat)
 	defer heartbeat.Stop()
 	for {
-		evs, err := s.Queries.SwarmEventsAfter(ctx, s.Owner, id, after, ssePage)
+		evs, err := s.Queries.SwarmEventsAfter(ctx, s.owner(r), id, after, ssePage)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.Log.Error("sse query failed", "swarm_id", id, "error", err)

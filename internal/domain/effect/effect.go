@@ -54,8 +54,10 @@ func (s Status) Terminal() bool {
 }
 
 var statusTransitions = map[Status][]Status{
-	StatusPending:         {StatusDispatchStarted, StatusCancelledBeforeDispatch},
-	StatusDispatchStarted: {StatusSucceeded, StatusDefinitelyFailed, StatusUnknown},
+	StatusPending: {StatusDispatchStarted, StatusCancelledBeforeDispatch},
+	// dispatch_started -> pending: a retry was scheduled after an attempt that
+	// definitely did not execute, or that may be safely repeated.
+	StatusDispatchStarted: {StatusSucceeded, StatusDefinitelyFailed, StatusUnknown, StatusPending},
 	StatusUnknown:         {StatusSucceeded, StatusDefinitelyFailed},
 }
 
@@ -108,4 +110,18 @@ type ModelRequest struct {
 type ToolRequest struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
+}
+
+// RetryAfterUncertainDispatch reports whether an effect whose previous
+// attempt may have executed can be invoked again with the same operation ID
+// (§7.3). Reads, idempotent writes and model calls may be repeated (model
+// calls may be billed twice). Writes that are queryable or non-idempotent
+// are never repeated blindly: there is no reconciler yet, so queryable
+// writes take the conservative path too (ADR 0006).
+func RetryAfterUncertainDispatch(c SafetyClass) bool {
+	switch c {
+	case SafetyReadOnly, SafetyIdempotentWrite, SafetyModel:
+		return true
+	}
+	return false
 }

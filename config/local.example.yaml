@@ -2,7 +2,7 @@
 # Precedence: defaults < this file < ONG_* environment < flags.
 # Unknown keys are rejected. Put secrets in the environment, not here.
 http:
-  addr: 127.0.0.1:8080        # loopback only until API authentication lands (M2)
+  addr: 127.0.0.1:8080        # loopback only (no TLS or rate limiting); tokens: ONG_API_TOKENS env
 database:
   max_conns: 16               # url comes from ONG_DATABASE_URL
 artifacts:
@@ -19,8 +19,14 @@ runtime:
   claim_batch_size: 8
   poll_interval: 250ms
   lease_duration: 30s
-  effect_timeout: 20s         # must be >= 5s shorter than lease_duration (no heartbeat until M2)
+  effect_timeout: 20s         # per call; the heartbeat keeps the lease alive meanwhile
   shutdown_grace: 15s
+  heartbeat_interval: 10s     # at most a third of lease_duration
+  reaper_interval: 5s         # how often expired leases are requeued
+  max_effect_attempts: 3      # retries apply only to effects safe to repeat
+  retry_base_delay: 1s        # exponential backoff with jitter
+  retry_max_delay: 30s
+  snapshot_every: 50          # agent projection snapshot interval, in events (0 = off)
   max_tool_output_bytes: 262144
 sse:
   poll_interval: 250ms

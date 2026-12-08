@@ -107,6 +107,33 @@ RETURNING w.id, w.kind, w.swarm_id, coalesce(w.agent_id, ''), coalesce(w.effect_
 	})
 }
 
+// ExtendLease renews a live lease (database time).
+func (s *Store) ExtendLease(ctx context.Context, l ports.Lease, d time.Duration) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE work_items SET lease_until = clock_timestamp() + make_interval(secs => $4), updated_at = clock_timestamp()
+		WHERE id = $1 AND state = 'leased' AND lease_owner = $2 AND fence = $3 AND lease_until > clock_timestamp()`,
+		l.WorkItemID, l.Owner, l.Fence, d.Seconds())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%w: cannot extend %s", ports.ErrStaleLease, l.WorkItemID)
+	}
+	return nil
+}
+
+// RequeueExpired returns expired leases to the ready state. The fence is not
+// changed here; the next claim increments it, which invalidates the old owner.
+func (s *Store) RequeueExpired(ctx context.Context, limit int) (int, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE work_items SET state = 'ready', lease_owner = NULL, lease_until = NULL,
+		available_at = clock_timestamp(), updated_at = clock_timestamp()
+		WHERE id IN (SELECT id FROM work_items WHERE state = 'leased' AND lease_until <= clock_timestamp()
+		             ORDER BY lease_until LIMIT $1 FOR UPDATE SKIP LOCKED)`, limit)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // Agent reads an agent projection without locking.
 func (s *Store) Agent(ctx context.Context, id string) (agent.State, error) {
 	return loadAgent(ctx, s.pool, id, false)
@@ -115,13 +142,11 @@ func (s *Store) Agent(ctx context.Context, id string) (agent.State, error) {
 // Receipt reads one receipt.
 func (s *Store) Receipt(ctx context.Context, id string) (ports.Receipt, error) {
 	var r ports.Receipt
-	var errCode *string
-	err := s.pool.QueryRow(ctx, `SELECT id, effect_id, attempt_id, outcome, error_code, result, usage, created_at
+	var errCode, attempt, actor *string
+	err := s.pool.QueryRow(ctx, `SELECT id, effect_id, attempt_id, source, actor_id, outcome, error_code, result, usage, created_at
 		FROM effect_receipts WHERE id = $1`, id).
-		Scan(&r.ID, &r.EffectID, &r.AttemptID, &r.Outcome, &errCode, &r.Result, &r.Usage, &r.CreatedAt)
-	if errCode != nil {
-		r.ErrorCode = *errCode
-	}
+		Scan(&r.ID, &r.EffectID, &attempt, &r.Source, &actor, &r.Outcome, &errCode, &r.Result, &r.Usage, &r.CreatedAt)
+	r.ErrorCode, r.AttemptID, r.ActorID = deref(errCode), deref(attempt), deref(actor)
 	return r, notFound("receipt", id, err)
 }
 
@@ -382,8 +407,19 @@ func (t *txn) InsertAttempt(ctx context.Context, a ports.Attempt, now time.Time)
 	return err
 }
 
-func (t *txn) FinishAttempt(ctx context.Context, id string, now time.Time) error {
-	tag, err := t.q.Exec(ctx, `UPDATE effect_attempts SET status = 'finished', finished_at = $2 WHERE id = $1 AND status = 'started'`, id, now)
+func (t *txn) LastAttempt(ctx context.Context, effectID string) (ports.Attempt, error) {
+	var a ports.Attempt
+	err := t.q.QueryRow(ctx, `SELECT id, effect_id, attempt_no, worker_id, fence, status FROM effect_attempts
+		WHERE effect_id = $1 ORDER BY attempt_no DESC LIMIT 1`, effectID).Scan(&a.ID, &a.EffectID, &a.AttemptNo, &a.WorkerID, &a.Fence, &a.Status)
+	return a, notFound("attempt of effect", effectID, err)
+}
+
+func (t *txn) FinishAttempt(ctx context.Context, id string, status ports.AttemptStatus, outcome, code string, now time.Time) error {
+	if status == ports.AttemptStarted {
+		return fmt.Errorf("attempt %s: finish needs a final status", id)
+	}
+	tag, err := t.q.Exec(ctx, `UPDATE effect_attempts SET status = $2, outcome = nullif($3, ''), error_code = nullif($4, ''), finished_at = $5
+		WHERE id = $1 AND status = 'started'`, id, status, outcome, code, now)
 	if err == nil && tag.RowsAffected() != 1 {
 		err = fmt.Errorf("%w: attempt %s already finished", ports.ErrVersionConflict, id)
 	}
@@ -391,10 +427,20 @@ func (t *txn) FinishAttempt(ctx context.Context, id string, now time.Time) error
 }
 
 func (t *txn) InsertReceipt(ctx context.Context, r ports.Receipt) error {
-	_, err := t.q.Exec(ctx, `INSERT INTO effect_receipts (id, effect_id, attempt_id, outcome, error_code, result, usage, created_at)
-		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8)`,
-		r.ID, r.EffectID, r.AttemptID, r.Outcome, r.ErrorCode, nullJSON(r.Result), nullJSON(r.Usage), r.CreatedAt)
+	if r.Source == "" {
+		r.Source = ports.SourceDispatch
+	}
+	_, err := t.q.Exec(ctx, `INSERT INTO effect_receipts (id, effect_id, attempt_id, source, actor_id, outcome, error_code, result, usage, created_at)
+		VALUES ($1, $2, nullif($3, ''), $4, nullif($5, ''), $6, nullif($7, ''), $8, $9, $10)`,
+		r.ID, r.EffectID, r.AttemptID, r.Source, r.ActorID, r.Outcome, r.ErrorCode, nullJSON(r.Result), nullJSON(r.Usage), r.CreatedAt)
 	return err
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func nullJSON(b json.RawMessage) any {
@@ -413,4 +459,74 @@ func (t *txn) InsertArtifact(ctx context.Context, a ports.ArtifactRecord) (strin
 		err = t.q.QueryRow(ctx, `SELECT id FROM artifacts WHERE swarm_id = $1 AND sha256 = $2`, a.SwarmID, a.SHA256).Scan(&id)
 	}
 	return id, err
+}
+
+func (t *txn) RescheduleWork(ctx context.Context, l ports.Lease, delay time.Duration) error {
+	tag, err := t.q.Exec(ctx, `UPDATE work_items SET state = 'ready', lease_owner = NULL, lease_until = NULL,
+		available_at = clock_timestamp() + make_interval(secs => $4), updated_at = clock_timestamp()
+		WHERE id = $1 AND state = 'leased' AND lease_owner = $2 AND fence = $3`, l.WorkItemID, l.Owner, l.Fence, delay.Seconds())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%w: reschedule %s", ports.ErrStaleLease, l.WorkItemID)
+	}
+	return nil
+}
+
+func (t *txn) SwarmAgents(ctx context.Context, swarmID string) ([]agent.State, error) {
+	rows, err := t.q.Query(ctx, `SELECT state FROM agents WHERE swarm_id = $1 ORDER BY id FOR UPDATE`, swarmID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (agent.State, error) {
+		var raw []byte
+		var st agent.State
+		if err := r.Scan(&raw); err != nil {
+			return st, err
+		}
+		return st, json.Unmarshal(raw, &st)
+	})
+}
+
+func (t *txn) CancelAgentWork(ctx context.Context, agentID string, now time.Time) error {
+	if _, err := t.q.Exec(ctx, `UPDATE effect_intents SET status = 'cancelled_before_dispatch', version = version + 1, updated_at = $2
+		WHERE agent_id = $1 AND status = 'pending'`, agentID, now); err != nil {
+		return err
+	}
+	// Close queued steps and the items of effects just cancelled. An item
+	// whose effect is dispatch_started stays: the next claimer records its
+	// uncertainty (ADR 0006).
+	_, err := t.q.Exec(ctx, `UPDATE work_items SET state = 'done', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+		WHERE agent_id = $1 AND state = 'ready' AND (kind = 'agent.step' OR effect_id IN
+		      (SELECT id FROM effect_intents WHERE agent_id = $1 AND status = 'cancelled_before_dispatch'))`, agentID)
+	return err
+}
+
+func (t *txn) SaveSnapshot(ctx context.Context, s agent.State, now time.Time) error {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	_, err = t.q.Exec(ctx, `INSERT INTO agent_snapshots (agent_id, seq, schema_version, state, created_at)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, s.ID, s.Version, agent.SchemaVersion, raw, now)
+	return err
+}
+
+// LatestSnapshot returns the newest snapshot of an agent, if any.
+func (s *Store) LatestSnapshot(ctx context.Context, agentID string) (agent.State, bool, error) {
+	var raw []byte
+	var version int
+	err := s.pool.QueryRow(ctx, `SELECT schema_version, state FROM agent_snapshots WHERE agent_id = $1 ORDER BY seq DESC LIMIT 1`, agentID).Scan(&version, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return agent.State{}, false, nil
+	}
+	if err != nil {
+		return agent.State{}, false, err
+	}
+	if version != agent.SchemaVersion {
+		return agent.State{}, false, fmt.Errorf("%w: snapshot schema %d", agent.ErrUnsupportedSchema, version)
+	}
+	var st agent.State
+	return st, true, json.Unmarshal(raw, &st)
 }

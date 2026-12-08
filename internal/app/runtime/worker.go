@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/phucledien/ong/internal/app/journal"
 	"github.com/phucledien/ong/internal/app/ports"
 )
 
@@ -26,7 +27,17 @@ type Config struct {
 	EffectTimeout      time.Duration
 	MaxToolOutputBytes int
 	ShutdownGrace      time.Duration
+	HeartbeatInterval  time.Duration
+	ReaperInterval     time.Duration
+	MaxEffectAttempts  int
+	RetryBaseDelay     time.Duration
+	RetryMaxDelay      time.Duration
 }
+
+// Faults lets fault-injection builds stop the process at protocol barriers.
+// Production builds pass nil. Points are "effect.before_marker:<kind>",
+// "effect.before_receipt:<kind>" and "effect.after_receipt:<kind>".
+type Faults interface{ Hit(point string) }
 
 // Worker executes activations and effects.
 type Worker struct {
@@ -36,8 +47,16 @@ type Worker struct {
 	Model     ports.ModelProvider
 	Tools     ports.ToolRegistry
 	Artifacts ports.ArtifactStore
+	Journal   *journal.Committer
+	Faults    Faults
 	Log       *slog.Logger
 	Cfg       Config
+}
+
+func (w *Worker) fault(point string) {
+	if w.Faults != nil {
+		w.Faults.Hit(point)
+	}
 }
 
 type pool struct {
@@ -52,7 +71,9 @@ type pool struct {
 // ShutdownGrace before their own context is cancelled. Work interrupted that
 // way stays durable (leased, dispatch_started) for recovery.
 func (w *Worker) Run(ctx context.Context) error {
-	if w.Cfg.WorkerID == "" || w.Cfg.PollInterval <= 0 || w.Cfg.LeaseDuration <= 0 {
+	c := w.Cfg
+	if c.WorkerID == "" || c.PollInterval <= 0 || c.LeaseDuration <= 0 || c.HeartbeatInterval <= 0 ||
+		c.ReaperInterval <= 0 || c.MaxEffectAttempts < 1 || c.RetryBaseDelay <= 0 || w.Journal == nil {
 		return errors.New("runtime: incomplete worker config")
 	}
 	handlerCtx, cancelHandlers := context.WithCancel(context.WithoutCancel(ctx))
@@ -69,8 +90,29 @@ func (w *Worker) Run(ctx context.Context) error {
 	for _, p := range pools {
 		wg.Go(func() { w.loop(ctx, handlerCtx, p) })
 	}
+	wg.Go(func() { w.reaper(ctx) })
 	wg.Wait()
 	return nil
+}
+
+// reaper returns expired leases to the queue. What happens to an effect whose
+// lease expired is decided by the next claimer (beginDispatch), in one place.
+func (w *Worker) reaper(ctx context.Context) {
+	t := time.NewTicker(w.Cfg.ReaperInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := w.Store.RequeueExpired(ctx, 100)
+			if err != nil && ctx.Err() == nil {
+				w.Log.Error("reaper failed", "error", err)
+			} else if n > 0 {
+				w.Log.Info("requeued expired leases", "count", n)
+			}
+		}
+	}
 }
 
 func (w *Worker) loop(ctx, handlerCtx context.Context, p pool) {
@@ -128,8 +170,12 @@ func (w *Worker) runHandler(ctx context.Context, p pool, l ports.Lease) {
 		}
 	}()
 	if err := p.run(ctx, l); err != nil {
-		if errors.Is(err, ports.ErrStaleLease) {
-			log.Warn("stale lease: commit rejected", "error", err)
+		switch {
+		case errors.Is(err, ports.ErrStaleLease), errors.Is(err, errLeaseLost):
+			log.Warn("lease lost: nothing recorded", "error", err)
+			return
+		case errors.Is(err, errAbandoned):
+			log.Info("call abandoned at shutdown; recovery will judge it", "duration", time.Since(start))
 			return
 		}
 		log.Error("handler failed; work item stays leased for recovery", "error", err, "duration", time.Since(start))

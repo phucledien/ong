@@ -72,6 +72,19 @@ type Step struct {
 	Tools map[string]effect.SafetyClass
 }
 
+// Cancel cancels a non-terminal agent.
+type Cancel struct {
+	Reason string
+}
+
+// Resume resumes an agent paused by an unknown effect outcome, once that
+// outcome has been reconciled into a receipt.
+type Resume struct {
+	EffectID  string
+	ReceiptID string
+	Outcome   effect.Outcome
+}
+
 // RecordReceipt wakes an agent with a committed effect receipt.
 type RecordReceipt struct {
 	Kind        WaitKind
@@ -85,6 +98,8 @@ func (Create) isCommand()        {}
 func (Activate) isCommand()      {}
 func (Step) isCommand()          {}
 func (RecordReceipt) isCommand() {}
+func (Cancel) isCommand()        {}
+func (Resume) isCommand()        {}
 
 // Decide validates cmd against state and returns the proposed changes. It
 // performs no I/O and never mutates state.
@@ -106,6 +121,10 @@ func Decide(state State, cmd Command, env Env) (Decision, error) {
 		err = b.step(c)
 	case RecordReceipt:
 		err = b.receipt(c)
+	case Cancel:
+		err = b.cancel(c)
+	case Resume:
+		err = b.resume(c)
 	default:
 		err = fmt.Errorf("%w: unknown command %T", ErrValidation, cmd)
 	}
@@ -165,8 +184,11 @@ func (b *builder) create(c Create) error {
 }
 
 func (b *builder) activate(c Activate) error {
-	if b.state.Status != StatusReady {
-		return fmt.Errorf("%w: activate from %s", ErrInvalidTransition, b.state.Status)
+	s := b.state
+	takeover := s.Status == StatusRunning && c.WorkItemID == s.ActivationWorkItem && c.Fence > s.ActivationFence
+	if s.Status != StatusReady && !takeover {
+		return fmt.Errorf("%w: activate from %s (work item %s fence %d; running under %s fence %d)",
+			ErrInvalidTransition, s.Status, c.WorkItemID, c.Fence, s.ActivationWorkItem, s.ActivationFence)
 	}
 	b.emit(c.WorkItemID, Activated{WorkItemID: c.WorkItemID, Fence: c.Fence})
 	b.setAgentID(b.state.ID)
@@ -308,5 +330,31 @@ func (b *builder) receipt(c RecordReceipt) error {
 	default:
 		return fmt.Errorf("%w: receipt kind %q", ErrValidation, c.Kind)
 	}
+	return nil
+}
+
+func (b *builder) cancel(c Cancel) error {
+	if c.Reason == "" {
+		return fmt.Errorf("%w: cancel reason is required", ErrValidation)
+	}
+	b.emit("", Cancelled{Reason: c.Reason})
+	b.setAgentID(b.state.ID)
+	return nil
+}
+
+func (b *builder) resume(c Resume) error {
+	s := b.state
+	if s.Status != StatusPaused || s.UnresolvedEffect == nil {
+		return fmt.Errorf("%w: resume from %s", ErrInvalidTransition, s.Status)
+	}
+	if *s.UnresolvedEffect != c.EffectID {
+		return fmt.Errorf("%w: agent is paused on %s, not %s", ErrReceiptMismatch, *s.UnresolvedEffect, c.EffectID)
+	}
+	p := Resumed{EffectID: c.EffectID, ReceiptID: c.ReceiptID, Outcome: c.Outcome}
+	if err := p.validate(); err != nil {
+		return err
+	}
+	b.emit(c.ReceiptID, p)
+	b.setAgentID(s.ID)
 	return nil
 }

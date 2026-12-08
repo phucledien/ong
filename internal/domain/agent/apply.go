@@ -27,6 +27,9 @@ func Apply(s State, e Event) (State, error) {
 			return fmt.Errorf("%w: %s -> %s on %s", ErrInvalidTransition, n.Status, to, e.Type)
 		}
 		n.Status = to
+		if to != StatusRunning {
+			n.ActivationWorkItem, n.ActivationFence = "", 0
+		}
 		return nil
 	}
 	expectWait := func(kind WaitKind, effectID string) error {
@@ -49,9 +52,16 @@ func Apply(s State, e Event) (State, error) {
 	case Scheduled:
 		err = move(StatusReady)
 	case Activated:
-		if err = move(StatusRunning); err == nil {
-			n.Steps++
+		if n.Status == StatusRunning {
+			// Lease takeover: the same work item, claimed again with a higher fence.
+			if p.WorkItemID != n.ActivationWorkItem || p.Fence <= n.ActivationFence {
+				return s, fmt.Errorf("%w: takeover by %s fence %d of %s fence %d", ErrInvalidTransition, p.WorkItemID, p.Fence, n.ActivationWorkItem, n.ActivationFence)
+			}
+		} else if err = move(StatusRunning); err != nil {
+			break
 		}
+		n.Steps++
+		n.ActivationWorkItem, n.ActivationFence = p.WorkItemID, p.Fence
 	case ModelRequested:
 		if p.Turn != n.ModelTurns+1 {
 			return s, fmt.Errorf("%w: model turn %d after %d", ErrSequence, p.Turn, n.ModelTurns)
@@ -89,6 +99,7 @@ func Apply(s State, e Event) (State, error) {
 			if err = move(StatusPaused); err == nil {
 				n.Waiting = nil
 				n.Pending = nil
+				n.UnresolvedEffect = strp(p.EffectID)
 				n.FailureCode = strp("unknown_effect_outcome")
 				n.FailureMessage = strp("tool effect " + p.EffectID + " has an unknown outcome and needs reconciliation")
 			}
@@ -105,6 +116,21 @@ func Apply(s State, e Event) (State, error) {
 			n.FailureMessage = strp(p.Message)
 			n.Pending = nil
 			n.Waiting = nil
+		}
+	case Cancelled:
+		if err = move(StatusCancelled); err == nil {
+			n.Waiting, n.Pending, n.UnresolvedEffect = nil, nil, nil
+			n.FailureCode = strp("cancelled")
+			n.FailureMessage = strp(p.Reason)
+		}
+	case Resumed:
+		if n.UnresolvedEffect == nil || *n.UnresolvedEffect != p.EffectID {
+			return s, fmt.Errorf("%w: resume for %s", ErrReceiptMismatch, p.EffectID)
+		}
+		if err = move(StatusReady); err == nil {
+			n.UnresolvedEffect, n.FailureCode, n.FailureMessage = nil, nil, nil
+			n.Pending = &Input{Kind: WaitTool, EffectID: p.EffectID, ReceiptID: p.ReceiptID, Outcome: p.Outcome}
+			n.History = append(n.History, HistoryEntry{Kind: WaitTool, EffectID: p.EffectID, ReceiptID: p.ReceiptID})
 		}
 	default:
 		return s, fmt.Errorf("%w: no reducer for %T", ErrUnsupportedSchema, p)
@@ -145,6 +171,10 @@ func checkInvariants(s State) error {
 		return bad("waiting_tool without a tool effect")
 	case !s.Status.Waiting() && s.Waiting != nil:
 		return bad("wait condition outside a waiting state")
+	case (s.Status == StatusRunning) != (s.ActivationWorkItem != ""):
+		return bad("activation lease recorded outside running")
+	case s.UnresolvedEffect != nil && s.Status != StatusPaused:
+		return bad("unresolved effect outside paused")
 	}
 	return nil
 }

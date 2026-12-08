@@ -86,6 +86,18 @@ type EffectRecord struct {
 	Attempts int
 }
 
+// AttemptStatus is the lifecycle of one dispatch attempt.
+type AttemptStatus string
+
+const (
+	AttemptStarted   AttemptStatus = "started"
+	AttemptFinished  AttemptStatus = "finished"
+	AttemptAbandoned AttemptStatus = "abandoned"
+)
+
+// Attempt outcomes beyond the effect outcomes.
+const OutcomeRetryScheduled = "retry_scheduled"
+
 // Attempt is one dispatch of an effect.
 type Attempt struct {
 	ID        string
@@ -93,13 +105,23 @@ type Attempt struct {
 	AttemptNo int
 	WorkerID  string
 	Fence     int64
+	Status    AttemptStatus
 }
 
-// Receipt is the immutable recorded outcome of one attempt.
+// Receipt sources.
+const (
+	SourceDispatch       = "dispatch"
+	SourceReconciliation = "reconciliation"
+)
+
+// Receipt is the immutable recorded outcome of one attempt, or an operator's
+// reconciliation of an unknown outcome (Source reconciliation, no attempt).
 type Receipt struct {
 	ID        string
 	EffectID  string
 	AttemptID string
+	Source    string
+	ActorID   string
 	Outcome   effect.Outcome
 	ErrorCode string
 	Result    json.RawMessage
@@ -154,6 +176,11 @@ type SwarmEvent struct {
 type Store interface {
 	WithTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
 	ClaimWork(ctx context.Context, req ClaimRequest) ([]Lease, error)
+	// ExtendLease renews an unexpired lease held by the same owner and fence.
+	ExtendLease(ctx context.Context, l Lease, d time.Duration) error
+	// RequeueExpired makes up to limit expired leases claimable again. It
+	// does not decide anything about their effects: the next claimer does.
+	RequeueExpired(ctx context.Context, limit int) (int, error)
 	Agent(ctx context.Context, id string) (agent.State, error)
 	Receipt(ctx context.Context, id string) (Receipt, error)
 	Effect(ctx context.Context, id string) (EffectRecord, error)
@@ -184,7 +211,10 @@ type Tx interface {
 	InsertEffect(ctx context.Context, in effect.Intent, now time.Time) error
 	SetEffectStatus(ctx context.Context, id string, from, to effect.Status, now time.Time) error
 	InsertAttempt(ctx context.Context, a Attempt, now time.Time) error
-	FinishAttempt(ctx context.Context, id string, now time.Time) error
+	// LastAttempt returns the effect's highest-numbered attempt.
+	LastAttempt(ctx context.Context, effectID string) (Attempt, error)
+	// FinishAttempt closes a started attempt with a status and outcome.
+	FinishAttempt(ctx context.Context, id string, status AttemptStatus, outcome, errorCode string, now time.Time) error
 	InsertReceipt(ctx context.Context, r Receipt) error
 	// InsertArtifact returns the ID of the swarm's artifact with this hash,
 	// reusing an existing row when the content is already known.
@@ -192,4 +222,16 @@ type Tx interface {
 
 	Enqueue(ctx context.Context, w WorkItem, now time.Time) error
 	CompleteWork(ctx context.Context, l Lease) error
+	// RescheduleWork releases the lease and makes the item available again
+	// after delay (database time).
+	RescheduleWork(ctx context.Context, l Lease, delay time.Duration) error
+
+	// SwarmAgents locks and returns a swarm's agents in ID order.
+	SwarmAgents(ctx context.Context, swarmID string) ([]agent.State, error)
+	// CancelAgentWork cancels an agent's pending effects and closes their
+	// queued items and its queued steps. Items of effects that may already
+	// have been dispatched are left for the next claimer.
+	CancelAgentWork(ctx context.Context, agentID string, now time.Time) error
+	// SaveSnapshot stores the projection at its current version.
+	SaveSnapshot(ctx context.Context, s agent.State, now time.Time) error
 }

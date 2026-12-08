@@ -16,9 +16,17 @@ import (
 	"github.com/phucledien/ong/internal/domain/swarm"
 )
 
+// Committer commits decisions. SnapshotEvery > 0 stores a projection
+// snapshot each time the version crosses a multiple of it.
+type Committer struct {
+	IDs           ports.IDGenerator
+	SnapshotEvery int64
+}
+
 // Commit applies d to prev inside tx and returns the new state. sw must be
 // the locked swarm row. A brand-new agent (prev does not exist) is inserted.
-func Commit(ctx context.Context, tx ports.Tx, ids ports.IDGenerator, sw ports.SwarmRecord, prev agent.State, d agent.Decision, now time.Time) (agent.State, error) {
+func (c *Committer) Commit(ctx context.Context, tx ports.Tx, sw ports.SwarmRecord, prev agent.State, d agent.Decision, now time.Time) (agent.State, error) {
+	ids := c.IDs
 	if len(d.Events) == 0 {
 		return prev, fmt.Errorf("journal: empty decision")
 	}
@@ -45,6 +53,11 @@ func Commit(ctx context.Context, tx ports.Tx, ids ports.IDGenerator, sw ports.Sw
 	}
 	if err := tx.AppendAgentEvents(ctx, sw.ID, entries); err != nil {
 		return prev, err
+	}
+	if n := c.SnapshotEvery; n > 0 && next.Version/n > prev.Version/n {
+		if err := tx.SaveSnapshot(ctx, next, now); err != nil {
+			return prev, err
+		}
 	}
 	for _, in := range d.Effects {
 		if err := tx.InsertEffect(ctx, in, now); err != nil {
@@ -76,10 +89,7 @@ func Commit(ctx context.Context, tx ports.Tx, ids ports.IDGenerator, sw ports.Sw
 			if err := tx.SetSwarmStatus(ctx, sw.ID, st, now); err != nil {
 				return prev, err
 			}
-			typ := swarm.EventCompleted
-			if st == swarm.StatusFailed {
-				typ = swarm.EventFailed
-			}
+			typ := map[swarm.Status]string{swarm.StatusCompleted: swarm.EventCompleted, swarm.StatusFailed: swarm.EventFailed, swarm.StatusCancelled: swarm.EventCancelled}[st]
 			payload, _ := json.Marshal(map[string]any{"status": st, "root_agent_id": sw.RootAgentID, "result_ref": next.ResultRef, "failure_code": next.FailureCode})
 			if err := tx.AppendSwarmEvent(ctx, ports.SwarmEvent{SwarmID: sw.ID, Type: typ, AggregateType: "swarm", AggregateID: sw.ID, Payload: payload, CreatedAt: now}); err != nil {
 				return prev, err

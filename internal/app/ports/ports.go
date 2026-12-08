@@ -59,7 +59,10 @@ type ContextItem struct {
 
 // ModelRequest is a bounded, provider-neutral model call.
 type ModelRequest struct {
-	OperationID     string
+	OperationID string
+	// Attempt is the persisted attempt number (1-based). It changes on retry;
+	// OperationID does not.
+	Attempt         int
 	Model           string
 	Fixture         string
 	Turn            int

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,10 +23,14 @@ import (
 	"github.com/phucledien/ong/internal/testutil/pgtest"
 )
 
-func build(t *testing.T) string {
+func build(t *testing.T, tags ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", dir+string(os.PathSeparator), "../../cmd/...")
+	args := []string{"build"}
+	if len(tags) > 0 {
+		args = append(args, "-tags", strings.Join(tags, ","))
+	}
+	cmd := exec.Command("go", append(args, "-o", dir+string(os.PathSeparator), "../../cmd/...")...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -43,12 +48,25 @@ func freeAddr(t *testing.T) string {
 
 type server struct {
 	cmd *exec.Cmd
-	log *bytes.Buffer
+	log *syncBuffer
 }
 
-func start(t *testing.T, bin string, env []string, addr string) *server {
+// syncBuffer is a bytes.Buffer safe for the process's output goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func start(t *testing.T, bin string, env []string, addr string, args ...string) *server {
 	t.Helper()
-	s := &server{cmd: exec.Command(filepath.Join(bin, "ong-server")), log: &bytes.Buffer{}}
+	s := &server{cmd: exec.Command(filepath.Join(bin, "ong-server"), args...), log: &syncBuffer{}}
 	s.cmd.Env = env
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
 	if err := s.cmd.Start(); err != nil {

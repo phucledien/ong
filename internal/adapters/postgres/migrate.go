@@ -68,12 +68,20 @@ func LatestVersion() int {
 // transaction-scoped advisory lock so concurrent runners serialize. It fails
 // if an applied migration's checksum changed.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	return MigrateTo(ctx, pool, LatestVersion())
+}
+
+// MigrateTo applies pending migrations up to and including version.
+func MigrateTo(ctx context.Context, pool *pgxpool.Pool, version int) ([]string, error) {
 	ms, err := Migrations()
 	if err != nil {
 		return nil, err
 	}
 	var applied []string
 	for _, m := range ms {
+		if m.Version > version {
+			break
+		}
 		done, err := applyOne(ctx, pool, m)
 		if err != nil {
 			return applied, fmt.Errorf("migration %s: %w", m.Name, err)

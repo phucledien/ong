@@ -22,8 +22,9 @@ Rules for coding agents working on ong. Read [docs/architecture.md](docs/archite
 - Every authoritative commit takes locks in the order **swarm → agent → effect → work item**. It checks the lease (owner, fence, and expiry by database time) and the aggregate version.
 - The decision, its events, effect intents and work items, and the work-item completion commit in **one** transaction (see `internal/app/journal`).
 - Use database time (`clock_timestamp()`) for leases. Use the injected clock for domain timestamps.
-- Never retry an effect in `dispatch_started` or `unknown` blindly; it needs reconciliation.
-- Migrations are append-only. Never edit an applied file: the runner checks checksums. Add `NNNN_name.sql` instead.
+- Never retry an effect in `dispatch_started` or `unknown` blindly. Only `beginDispatch` decides a reclaim, by safety class (ADR 0006).
+- Migrations are append-only. Never edit an applied file: the runner checks checksums. Add `NNNN_name.sql` instead. A schema change must keep `TestUpgradeFromV1Data` green.
+- Fault hooks live only behind `-tags faultinject` (`internal/host/faultinject.go`); the runtime sees a nil `Faults` interface in normal builds.
 
 ## Code conventions
 

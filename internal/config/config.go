@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -61,12 +62,21 @@ type Config struct {
 		LeaseDuration        Duration `yaml:"lease_duration"`
 		EffectTimeout        Duration `yaml:"effect_timeout"`
 		ShutdownGrace        Duration `yaml:"shutdown_grace"`
+		HeartbeatInterval    Duration `yaml:"heartbeat_interval"`
+		ReaperInterval       Duration `yaml:"reaper_interval"`
+		MaxEffectAttempts    int      `yaml:"max_effect_attempts"`
+		RetryBaseDelay       Duration `yaml:"retry_base_delay"`
+		RetryMaxDelay        Duration `yaml:"retry_max_delay"`
+		SnapshotEvery        int      `yaml:"snapshot_every"`
 		MaxToolOutputBytes   int      `yaml:"max_tool_output_bytes"`
 	} `yaml:"runtime"`
 	SSE struct {
 		PollInterval Duration `yaml:"poll_interval"`
 		Heartbeat    Duration `yaml:"heartbeat"`
 	} `yaml:"sse"`
+	// APITokens holds owner:sha256hex entries. It is read from ONG_API_TOKENS
+	// only, never from a file, and never logged.
+	APITokens     string `yaml:"-"`
 	SwarmDefaults struct {
 		MaxAgents        int   `yaml:"max_agents"`
 		MaxDepth         int   `yaml:"max_depth"`
@@ -92,6 +102,12 @@ func Default() Config {
 	r.LeaseDuration = Duration(30 * time.Second)
 	r.EffectTimeout = Duration(20 * time.Second)
 	r.ShutdownGrace = Duration(15 * time.Second)
+	r.HeartbeatInterval = Duration(10 * time.Second)
+	r.ReaperInterval = Duration(5 * time.Second)
+	r.MaxEffectAttempts = 3
+	r.RetryBaseDelay = Duration(time.Second)
+	r.RetryMaxDelay = Duration(30 * time.Second)
+	r.SnapshotEvery = 50
 	r.MaxToolOutputBytes = 262144
 	c.SSE.PollInterval = Duration(250 * time.Millisecond)
 	c.SSE.Heartbeat = Duration(15 * time.Second)
@@ -130,6 +146,12 @@ func Load(path string, getenv func(string) (string, bool)) (Config, error) {
 			*dst = v
 		}
 	}
+	if v, ok := getenv("ONG_API_TOKENS"); ok {
+		c.APITokens = v
+		if strings.TrimSpace(v) == "" {
+			return c, fmt.Errorf("ONG_API_TOKENS is set but empty; unset it to run without authentication")
+		}
+	}
 	if v, ok := getenv("ONG_WORKER_ENABLED"); ok {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -151,7 +173,7 @@ func (c Config) Validate() error {
 	if err != nil {
 		bad("http.addr: %v", err)
 	} else if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		bad("http.addr %q is not a loopback address: the API has no authentication until M2", c.HTTP.Addr)
+		bad("http.addr %q is not a loopback address: without TLS and rate limiting the API must stay on loopback, with or without tokens", c.HTTP.Addr)
 	}
 	if c.OwnerID == "" || c.Artifacts.Dir == "" {
 		bad("owner_id and artifacts.dir are required")
@@ -174,9 +196,19 @@ func (c Config) Validate() error {
 	if r.PollInterval.D() <= 0 || c.SSE.PollInterval.D() <= 0 || c.SSE.Heartbeat.D() <= 0 {
 		bad("poll intervals and heartbeat must be positive")
 	}
-	// No lease heartbeat until M2, so one call must fit inside one lease.
-	if r.EffectTimeout.D() <= 0 || r.EffectTimeout.D()+5*time.Second > r.LeaseDuration.D() {
-		bad("runtime.effect_timeout (%s) must be positive and at least 5s shorter than lease_duration (%s)", r.EffectTimeout.D(), r.LeaseDuration.D())
+	if r.EffectTimeout.D() <= 0 {
+		bad("runtime.effect_timeout must be positive")
+	}
+	// The heartbeat renews the lease during a call; at least two renewals
+	// must fit in one lease so a single slow renewal does not lose it.
+	if r.HeartbeatInterval.D() <= 0 || 3*r.HeartbeatInterval.D() > r.LeaseDuration.D() {
+		bad("runtime.heartbeat_interval (%s) must be positive and at most a third of lease_duration (%s)", r.HeartbeatInterval.D(), r.LeaseDuration.D())
+	}
+	if r.ReaperInterval.D() <= 0 || r.RetryBaseDelay.D() <= 0 || r.RetryMaxDelay.D() < r.RetryBaseDelay.D() {
+		bad("runtime.reaper_interval and retry delays must be positive, with retry_max_delay >= retry_base_delay")
+	}
+	if r.MaxEffectAttempts < 1 || r.SnapshotEvery < 0 {
+		bad("runtime.max_effect_attempts must be >= 1 and snapshot_every >= 0")
 	}
 	if r.ShutdownGrace.D() <= 0 || r.ShutdownGrace.D() >= r.LeaseDuration.D() {
 		bad("runtime.shutdown_grace must be positive and shorter than lease_duration")
