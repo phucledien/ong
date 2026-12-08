@@ -5,6 +5,7 @@ Rules for coding agents working on ong. Read [docs/architecture.md](docs/archite
 ## Ground rules
 
 - **Correctness and recoverability come first.** Then isolation and control, then observability, then developer experience, then throughput.
+- **Specs before code.** Implement only against a spec in `docs/specs/` whose status is `approved` by the owner. A PR cites its spec and does not widen it; a needed change goes into the spec first.
 - **Work in milestone order.** Do not build features from a later milestone. If a ticket needs one, write an ADR first.
 - **No fake success.** Do not add placeholder security checks or stubs that return success. Never report a feature or benchmark you have not run. If something is not implemented, say so in the code path, the API docs and PLAN.md.
 - **Record deviations.** A change that departs from the architecture gets an ADR in `docs/adr/` (context, decision, alternatives, consequences, validation).
